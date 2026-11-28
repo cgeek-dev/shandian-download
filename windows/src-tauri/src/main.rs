@@ -42,6 +42,7 @@ mod pikpak;
 mod thunder;
 mod proxy;
 mod settings;
+mod subtitle_ai;
 mod shell;
 mod sources;
 mod theme;
@@ -459,6 +460,7 @@ fn main() {
             feishu_setup::cancel_feishu_authorization,
             engine::multi_task_info,
             engine::multi_refresh_links,
+            engine::baidu_http_renew,
             engine::multi_refresh_prepare,
             engine::task_select_files,
             thunder::thunder_to_local,
@@ -482,6 +484,11 @@ fn main() {
             theme::pick_screen_color,
             engine::subtitle_restyle,
             engine::ollama_models,
+            subtitle_ai::subtitle_ai_settings,
+            subtitle_ai::save_subtitle_ai,
+            subtitle_ai::subtitle_ai_status,
+            subtitle_ai::test_subtitle_ai,
+            subtitle_ai::subtitle_ai_models,
             engine::set_queue_order,
             engine::is_dev_build,
             engine::list_tasks,

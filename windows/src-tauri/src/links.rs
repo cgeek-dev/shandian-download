@@ -110,18 +110,18 @@ pub fn canonical_url(link: &str) -> String {
 mod channel_identity_tests {
     #[test]
     fn clipboard_share_links_are_not_ignored() {
-        for link in ["https://weixin.qq.com/sph/AqinEEb4Kf","https://pan.quark.cn/s/779e5f0a9427#/list/share","https://drive.uc.cn/s/bfc2f9849c8e4?public=1#/list/share","https://pan.baidu.com/s/1ExampleShare#list/path=%2F","https://www.alipan.com/s/CSm75WGT8ED/folder/abc","https://www.123pan.cn/s/test","https://share.123865.com/123pan/test","https://cloud.189.cn/web/share?code=test","https://yun.139.com/link/w/test","https://pan.xunlei.com/s/test","https://www.guangyapan.com/s/test"] {
+        for link in ["https://weixin.qq.com/sph/Exampled80","https://pan.quark.cn/s/Example9e8e6#/list/share","https://drive.uc.cn/s/Example81d8c0?public=1#/list/share","https://pan.baidu.com/s/1Examplea5a8a0000000000#list/path=%2F","https://www.alipan.com/s/Examplec45f/folder/abc","https://www.123pan.cn/s/test","https://share.123865.com/123pan/test","https://cloud.189.cn/web/share?code=test","https://yun.139.com/link/w/test","https://pan.xunlei.com/s/test","https://www.guangyapan.com/s/test"] {
             assert!(super::worth_popup(link,&[]),"{link}");
         }
         assert!(!super::worth_popup("https://pan.quark.cn.evil.example/s/123",&[]));
     }
     #[test]
     fn share_preview_and_tracking_variants_are_the_same_video() {
-        let original = super::canonical_url("https://weixin.qq.com/sph/AL7gWeEZUL");
-        for link in ["https://channels.weixin.qq.com/finder-preview/pages/sph?id=AL7gWeEZUL", "http://weixin.qq.com/sph/AL7gWeEZUL/?from=share"] {
+        let original = super::canonical_url("https://weixin.qq.com/sph/Example3f3");
+        for link in ["https://channels.weixin.qq.com/finder-preview/pages/sph?id=AL7gWeEZUL", "http://weixin.qq.com/sph/Example3f3/?from=share"] {
             assert_eq!(super::canonical_url(link),original);
         }
-        assert_ne!(super::canonical_url("https://weixin.qq.com/sph/AnotherVideo"),original);
+        assert_ne!(super::canonical_url("https://weixin.qq.com/sph/Examplee6aae"),original);
     }
 }
 

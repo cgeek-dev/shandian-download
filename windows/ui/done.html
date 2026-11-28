@@ -6,16 +6,15 @@
 <!-- 下载完成卡片：和剪贴板浮窗同一套外观，在屏幕右下角、任务栏上方，不抢焦点，8 秒自己消失。
      圆角和阴影由 CSS 画，窗口本身透明（见 float.rs） -->
 <script src="theme.js"></script>
+<link rel="stylesheet" href="accent.css">
 <style>
   :root {
     --card: #fcfbf9; --title: rgb(29, 29, 31); --sub: rgb(138, 138, 142);
-    --tint: rgb(232, 154, 0); --tint-press: rgb(210, 138, 0); --on-tint: #fff;
     --line: rgba(0, 0, 0, 0.08); --btn2: rgba(0, 0, 0, 0.045); --btn2-line: rgba(0, 0, 0, 0.16); --btn2-hover: rgba(0, 0, 0, 0.085);
     --ok: rgb(52, 168, 83);
   }
   html[data-dark="1"] {
     --card: #26262a; --title: rgb(245, 245, 247); --sub: rgb(152, 152, 157);
-    --tint: rgb(255, 181, 38); --tint-press: rgb(235, 165, 30); --on-tint: #1d1d1f;
     --line: rgba(255, 255, 255, 0.1); --btn2: rgba(255, 255, 255, 0.07); --btn2-line: rgba(255, 255, 255, 0.18); --btn2-hover: rgba(255, 255, 255, 0.12);
     --ok: rgb(90, 200, 120);
   }

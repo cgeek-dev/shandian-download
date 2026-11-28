@@ -72,10 +72,6 @@ pub fn cancel_browser_handoff(id: String) {
 }
 
 fn client(state: &AppState, id: &str) -> Result<(crate::api::Api, String), String> {
-    #[cfg(feature = "nas")]
-    if let Some(remote) = id.strip_prefix("nas:") {
-        return Ok((crate::nas::task_client(&state.local)?, remote.to_string()));
-    }
     let engine = state.engine.lock().unwrap();
     Ok((crate::api::Api::new(engine.port, engine.token.clone()), id.to_string()))
 }

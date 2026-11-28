@@ -70,37 +70,28 @@ fn version(text: &str) -> Option<[u32; 3]> {
     values.next().is_none().then_some(result)
 }
 
-fn setup_name(version: &str, edition: &str) -> String {
-    let suffix = if edition == "nas" { "-NAS" } else { "" };
-    format!("Shandian-{version}-Windows{suffix}-x64-setup.exe")
+fn setup_name(version: &str) -> String {
+    format!("Shandian-{version}-Windows-x64-setup.exe")
 }
 
-fn tag(version: &str, edition: &str) -> String {
-    if edition == "nas" {
-        format!("v{version}-windows-nas")
-    } else {
-        format!("v{version}-windows")
-    }
+fn tag(version: &str) -> String {
+    format!("v{version}-windows")
 }
 
 fn github_asset(tag: &str, filename: &str) -> String {
     format!("https://github.com/{REPO}/releases/download/{tag}/{filename}")
 }
 
-fn checked(release: &Release, edition: &str) -> bool {
+fn checked(release: &Release) -> bool {
     version(&release.version).is_some()
-        && release.file == setup_name(&release.version, edition)
+        && release.file == setup_name(&release.version)
         && release.sha256.len() == 64
         && release.sha256.bytes().all(|c| c.is_ascii_hexdigit())
         && (1..=MAX_INSTALLER).contains(&release.bytes)
 }
 
-fn candidates(feed: &Value, edition: &str) -> Vec<(String, Value)> {
-    let suffix = if edition == "nas" {
-        "-windows-nas"
-    } else {
-        "-windows"
-    };
+fn candidates(feed: &Value) -> Vec<(String, Value)> {
+    let suffix = "-windows";
     let mut result = Vec::new();
     for entry in feed.as_array().into_iter().flatten() {
         if entry["draft"].as_bool() != Some(false) || entry["prerelease"].as_bool() != Some(false) {
@@ -115,11 +106,7 @@ fn candidates(feed: &Value, edition: &str) -> Vec<(String, Value)> {
         if version(raw) <= version(CURRENT) {
             continue;
         }
-        let file = if edition == "nas" {
-            record_name(raw, edition)
-        } else {
-            setup_name(raw, edition)
-        };
+        let file = setup_name(raw);
         if let Some(asset) = entry["assets"]
             .as_array()
             .into_iter()
@@ -140,7 +127,7 @@ fn plain_release(raw: String, asset: &Value) -> Option<Release> {
         sha256: asset["digest"].as_str()?.strip_prefix("sha256:")?.into(),
         bytes: asset["size"].as_u64()?,
     };
-    checked(&release, "plain").then_some(release)
+    checked(&release).then_some(release)
 }
 
 fn response_body(response: Response, limit: u64) -> Result<Vec<u8>, String> {
@@ -160,57 +147,45 @@ fn json_body<T: serde::de::DeserializeOwned>(response: Response, limit: u64) -> 
         .map_err(|_| "更新信息格式不正确".into())
 }
 
-fn client(url: &str, private: bool) -> Result<Client, String> {
+fn client(url: &str) -> Result<Client, String> {
     let mut builder = Client::builder()
         .user_agent("shandian-windows-update")
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(15 * 60));
-    if private {
-        builder = builder
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none());
-    } else {
-        builder = builder.redirect(reqwest::redirect::Policy::custom(|attempt| {
-            let url = attempt.url();
-            if attempt.previous().len() < 5
-                && url.scheme() == "https"
-                && matches!(
-                    url.host_str(),
-                    Some(
-                        "github.com"
-                            | "release-assets.githubusercontent.com"
-                            | "objects.githubusercontent.com"
-                    )
+    builder = builder.redirect(reqwest::redirect::Policy::custom(|attempt| {
+        let url = attempt.url();
+        if attempt.previous().len() < 5
+            && url.scheme() == "https"
+            && matches!(
+                url.host_str(),
+                Some(
+                    "github.com"
+                        | "release-assets.githubusercontent.com"
+                        | "objects.githubusercontent.com"
                 )
-            {
-                attempt.follow()
-            } else {
-                attempt.stop()
-            }
-        }));
-        if let Some(proxy) =
-            crate::proxy::url_for(url).and_then(|url| reqwest::Proxy::all(url).ok())
+            )
         {
-            builder = builder.proxy(proxy);
+            attempt.follow()
+        } else {
+            attempt.stop()
         }
+    }));
+    if let Some(proxy) = crate::proxy::url_for(url).and_then(|url| reqwest::Proxy::all(url).ok()) {
+        builder = builder.proxy(proxy);
     }
     builder.build().map_err(|_| "无法建立更新连接".into())
 }
 
-fn record_name(version: &str, edition: &str) -> String {
-    setup_name(version, edition).replace("-setup.exe", "-update.json")
+fn record_name(version: &str) -> String {
+    setup_name(version).replace("-setup.exe", "-update.json")
 }
 
-fn atom_versions(body: &[u8], edition: &str) -> Result<Vec<String>, String> {
+fn atom_versions(body: &[u8]) -> Result<Vec<String>, String> {
     use quick_xml::events::Event;
 
     let mut reader = quick_xml::Reader::from_reader(body);
     let prefix = format!("https://github.com/{REPO}/releases/tag/v");
-    let suffix = if edition == "nas" {
-        "-windows-nas"
-    } else {
-        "-windows"
-    };
+    let suffix = "-windows";
     let mut entry = false;
     let mut closed_feed = false;
     let mut versions = Vec::new();
@@ -261,9 +236,14 @@ fn atom_versions(body: &[u8], edition: &str) -> Result<Vec<String>, String> {
 
 // A release record is explicitly published for stable clients. The Atom list
 // alone does not identify prereleases or carry the installer SHA-256.
-fn fetch_record(raw: &str, edition: &str) -> Result<Option<Release>, String> {
-    let url = github_asset(&tag(raw, edition), &record_name(raw, edition));
-    let response = client(&url, false)?
+fn fetch_record(raw: &str, cached: Option<&Release>) -> Result<Option<Release>, String> {
+    // The feed must still advertise this tag. Only the validated, exact-version
+    // asset metadata can be reused; a new or withdrawn tag follows the feed.
+    if let Some(release) = cached.filter(|release| release.version == raw && checked(release)) {
+        return Ok(Some(release.clone()));
+    }
+    let url = github_asset(&tag(raw), &record_name(raw));
+    let response = client(&url)?
         .get(url)
         .timeout(Duration::from_secs(18))
         .send()
@@ -275,14 +255,14 @@ fn fetch_record(raw: &str, edition: &str) -> Result<Option<Release>, String> {
         return Err("更新校验信息暂不可用".into());
     }
     let release: Release = json_body(response, 16 * 1024)?;
-    if release.version != raw || !checked(&release, edition) {
+    if release.version != raw || !checked(&release) {
         return Err("发布的更新校验信息与安装包不一致".into());
     }
     Ok(Some(release))
 }
 
-fn fetch_from_atom() -> Result<Option<Release>, String> {
-    let response = client(ATOM_FEED, false)?
+fn fetch_from_atom(cached: Option<&Release>) -> Result<Option<Release>, String> {
+    let response = client(ATOM_FEED)?
         .get(ATOM_FEED)
         .timeout(Duration::from_secs(18))
         .send()
@@ -290,9 +270,9 @@ fn fetch_from_atom() -> Result<Option<Release>, String> {
     if !response.status().is_success() {
         return Err("备用发布列表暂不可用".into());
     }
-    let versions = atom_versions(&response_body(response, 4 * 1024 * 1024)?, EDITION)?;
+    let versions = atom_versions(&response_body(response, 4 * 1024 * 1024)?)?;
     for raw in &versions {
-        if let Some(release) = fetch_record(raw, EDITION)? {
+        if let Some(release) = fetch_record(raw, cached)? {
             return Ok(Some(release));
         }
     }
@@ -316,18 +296,16 @@ fn retry_after(headers: &reqwest::header::HeaderMap, current: u64) -> u64 {
     current + 60
 }
 
-fn fetch_latest() -> Result<Option<Release>, String> {
+fn fetch_latest(cached: Option<&Release>) -> Result<Option<Release>, String> {
     if now() < API_RETRY_AT.load(Ordering::Relaxed) {
-        return fetch_from_atom()
+        return fetch_from_atom(cached)
             .map_err(|error| format!("GitHub 暂时限制更新查询。{error}，请稍后再试"));
     }
-    let request = client(FEED, false)?
-        .get(FEED)
-        .timeout(Duration::from_secs(18));
+    let request = client(FEED)?.get(FEED).timeout(Duration::from_secs(18));
     let res = request.send().map_err(|_| "连不上更新服务器，请稍后重试")?;
     if matches!(res.status().as_u16(), 403 | 429) {
         API_RETRY_AT.store(retry_after(res.headers(), now()), Ordering::Relaxed);
-        return fetch_from_atom()
+        return fetch_from_atom(cached)
             .map_err(|error| format!("GitHub 暂时限制更新查询。{error}，请稍后再试"));
     }
     if !res.status().is_success() {
@@ -337,12 +315,8 @@ fn fetch_latest() -> Result<Option<Release>, String> {
     if !feed.is_array() {
         return Err("更新服务器返回的列表无法识别".into());
     }
-    for (raw, asset) in candidates(&feed, EDITION) {
-        let release = if EDITION == "plain" {
-            plain_release(raw, &asset)
-        } else {
-            fetch_record(&raw, EDITION)?
-        };
+    for (raw, asset) in candidates(&feed) {
+        let release = plain_release(raw, &asset);
         if release.is_some() {
             return Ok(release);
         }
@@ -401,11 +375,6 @@ fn saved_dir() -> Result<PathBuf, String> {
     Err("当前运行的是便携版或未登记的版本，请手动下载新版".into())
 }
 
-fn availability(_local: &Path) -> Result<(), String> {
-    saved_dir()?;
-    Ok(())
-}
-
 #[tauri::command]
 pub async fn update_check(
     force: bool,
@@ -420,16 +389,23 @@ pub async fn update_check(
     let base = state.base.clone();
     let mut cache = load(&base);
     // Frequent automatic checks use the public feed instead of the API quota.
-    let fetch = if force { fetch_latest } else { fetch_from_atom };
-    cache.latest = tauri::async_runtime::spawn_blocking(fetch)
-        .await
-        .map_err(|_| "检查更新未完成")??;
+    let cached = cache.latest.clone();
+    cache.latest = tauri::async_runtime::spawn_blocking(move || {
+        if force {
+            fetch_latest(cached.as_ref())
+        } else {
+            fetch_from_atom(cached.as_ref())
+        }
+    })
+    .await
+    .map_err(|_| "检查更新未完成")??;
     cache.checked_at = now();
     cache.checked_for = Some(CURRENT.into());
-    let release = cache.latest.as_ref().filter(|release| {
-        checked(release, EDITION) && version(&release.version) > version(CURRENT)
-    });
-    let availability_message = release.and_then(|_| availability(&state.local).err());
+    let release = cache
+        .latest
+        .as_ref()
+        .filter(|release| checked(release) && version(&release.version) > version(CURRENT));
+    let availability_message = release.and_then(|_| saved_dir().err());
     let result = release.map(|release| {
         let message = availability_message;
         let can_install = message.is_none();
@@ -460,9 +436,9 @@ fn sha256(path: &Path) -> Option<String> {
     Some(format!("{:x}", hash.finalize()))
 }
 
-fn request_installer(_local: &Path, release: &Release) -> Result<Response, String> {
-    let url = github_asset(&tag(&release.version, EDITION), &release.file);
-    client(&url, false)?
+fn request_installer(release: &Release) -> Result<Response, String> {
+    let url = github_asset(&tag(&release.version), &release.file);
+    client(&url)?
         .get(url)
         .send()
         .map_err(|_| "无法下载更新包，请稍后重试".into())
@@ -475,12 +451,10 @@ fn install(
     expected: &str,
 ) -> Result<std::process::Child, String> {
     let dir = saved_dir()?;
-    availability(local)?;
+    saved_dir()?;
     let release = load(base)
         .latest
-        .filter(|r| {
-            r.version == expected && checked(r, EDITION) && version(&r.version) > version(CURRENT)
-        })
+        .filter(|r| r.version == expected && checked(r) && version(&r.version) > version(CURRENT))
         .ok_or("更新版本已变化，请重新检查")?;
     let updates = update_dir(local);
     fs::create_dir_all(&updates).map_err(|_| "无法创建更新缓存目录")?;
@@ -497,11 +471,8 @@ fn install(
         emit("downloading", 0);
         let partial = package.with_extension("part");
         let outcome = (|| {
-            let mut response = request_installer(local, &release)?;
+            let mut response = request_installer(&release)?;
             if !response.status().is_success() {
-                if EDITION == "nas" && response.status().as_u16() == 404 {
-                    return Err("NAS 上还没有这个版本的安装包".into());
-                }
                 return Err(format!(
                     "安装包下载返回 HTTP {}",
                     response.status().as_u16()
@@ -607,11 +578,7 @@ pub fn cleanup_installers(local: PathBuf) {
         let Ok(entries) = fs::read_dir(output) else {
             return;
         };
-        let suffix = if EDITION == "nas" {
-            "-Windows-NAS-x64-setup.exe"
-        } else {
-            "-Windows-x64-setup.exe"
-        };
+        let suffix = "-Windows-x64-setup.exe";
         for entry in entries.flatten() {
             let name = entry.file_name();
             if name
@@ -682,7 +649,8 @@ mod tests {
 
     #[test]
     fn discards_update_checks_from_other_app_versions() {
-        let stored = br#"{"checked_at":1234,"checked_for":"0.2.15","latest":null,"notified":"0.2.16"}"#;
+        let stored =
+            br#"{"checked_at":1234,"checked_for":"0.2.15","latest":null,"notified":"0.2.16"}"#;
         let same = load_version_cache(stored, "0.2.15");
         assert_eq!(same.checked_at, 1234);
         assert_eq!(same.notified.as_deref(), Some("0.2.16"));
@@ -696,9 +664,22 @@ mod tests {
         assert_eq!(load_version_cache(legacy, "0.2.15").checked_at, 0);
     }
 
-    fn entry(version: &str, edition: &str, prerelease: bool, file: &str) -> Value {
-        json!({"tag_name":tag(version,edition),"draft":false,"prerelease":prerelease,
+    fn entry(version: &str, prerelease: bool, file: &str) -> Value {
+        json!({"tag_name":tag(version),"draft":false,"prerelease":prerelease,
                "assets":[{"name":file,"size":75,"digest":format!("sha256:{}", "a".repeat(64))}]})
+    }
+
+    #[test]
+    fn reuses_the_validated_manifest_for_the_same_version() {
+        let cached = Release {
+            version: "1.55.1".into(),
+            file: setup_name("1.55.1"),
+            sha256: "a".repeat(64),
+            bytes: 75,
+        };
+        let reused = fetch_record("1.55.1", Some(&cached)).unwrap().unwrap();
+        assert_eq!(reused.sha256, cached.sha256);
+        assert_eq!(reused.bytes, cached.bytes);
     }
 
     #[test]
@@ -706,49 +687,40 @@ mod tests {
         let feed = json!([
             entry(
                 "1.19.5",
-                "plain",
                 false,
                 "Shandian-1.19.5-Windows-x64-setup.exe"
             ),
-            entry(
-                "1.40.0",
-                "nas",
-                false,
-                "Shandian-1.40.0-Windows-NAS-x64-update.json"
-            ),
+            {"tag_name":"v1.40.0-windows-nas","draft":false,"prerelease":false,
+             "assets":[{"name":"Shandian-1.40.0-Windows-NAS-x64-update.json"}]},
             entry(
                 "1.25.0",
-                "plain",
                 false,
                 "Shandian-1.25.0-Windows-x64-Portable.zip"
             ),
             entry(
                 "1.21.0",
-                "plain",
                 false,
                 "Shandian-1.21.0-Windows-x64-setup.exe"
             ),
             entry(
                 "1.23.0",
-                "plain",
                 true,
                 "Shandian-1.23.0-Windows-x64-setup.exe"
             ),
-            entry(CURRENT, "plain", false, &setup_name(CURRENT, "plain"))
+            entry(CURRENT, false, &setup_name(CURRENT))
         ]);
-        let plain = candidates(&feed, "plain");
+        let plain = candidates(&feed);
         assert_eq!(
             plain.iter().map(|(v, _)| v.as_str()).collect::<Vec<_>>(),
             ["1.21.0", "1.19.5"]
         );
-        assert_eq!(candidates(&feed, "nas")[0].0, "1.40.0");
         let mut asset = plain[0].1.clone();
         asset["digest"] = Value::Null;
         assert!(plain_release("1.21.0".into(), &asset).is_none());
     }
 
     #[test]
-    fn fallback_sorts_versions_and_keeps_the_two_editions_separate() {
+    fn fallback_sorts_windows_versions() {
         let body = br#"<feed xmlns="http://www.w3.org/2005/Atom">
             <entry><link href="https://github.com/cgeek-dev/shandian-download/releases/tag/v1.1.9-windows"/></entry>
             <entry><link href="https://github.com/cgeek-dev/shandian-download/releases/tag/v1.1.10-windows"/></entry>
@@ -757,11 +729,10 @@ mod tests {
             <entry><link href="https://github.com/other/shandian-download/releases/tag/v9.0.0-windows"/></entry>
             <entry><link href="https://github.com/cgeek-dev/shandian-download/releases/tag/v9.0.0-rc-windows"/></entry>
         </feed>"#;
-        assert_eq!(atom_versions(body, "plain").unwrap(), ["1.1.10", "1.1.9"]);
-        assert_eq!(atom_versions(body, "nas").unwrap(), ["2.0.0"]);
-        assert!(atom_versions(b"<feed><entry>", "plain").is_err());
+        assert_eq!(atom_versions(body).unwrap(), ["1.1.10", "1.1.9"]);
+        assert!(atom_versions(b"<feed><entry>").is_err());
         assert_eq!(
-            record_name("1.1.10", "plain"),
+            record_name("1.1.10"),
             "Shandian-1.1.10-Windows-x64-update.json"
         );
     }
@@ -778,19 +749,18 @@ mod tests {
     }
 
     #[test]
-    fn private_metadata_requires_exact_filename_version_and_hash() {
+    fn metadata_requires_exact_filename_version_and_hash() {
         let mut release = Release {
             version: "1.2.3".into(),
-            file: setup_name("1.2.3", "nas"),
+            file: setup_name("1.2.3"),
             sha256: "a".repeat(64),
             bytes: 100,
         };
-        assert!(checked(&release, "nas"));
-        assert!(!checked(&release, "plain"));
-        release.file = "../Shandian-1.2.3-Windows-NAS-x64-setup.exe".into();
-        assert!(!checked(&release, "nas"));
-        release.file = setup_name("1.2.3", "nas");
+        assert!(checked(&release));
+        release.file = "../Shandian-1.2.3-Windows-x64-setup.exe".into();
+        assert!(!checked(&release));
+        release.file = setup_name("1.2.3");
         release.sha256 = "not-a-hash".into();
-        assert!(!checked(&release, "nas"));
+        assert!(!checked(&release));
     }
 }

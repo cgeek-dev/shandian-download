@@ -534,7 +534,7 @@ fn from_extension(app: &AppHandle, req: &Req) -> (u16, Vec<u8>) {
         let v:Value=serde_json::from_slice(&req.body).unwrap_or(Value::Null);let token=v["token"].as_str().unwrap_or("");
         if path.ends_with("/status"){crate::engine::cloud_refresh_notice(token,v["message"].as_str().unwrap_or(""));return ok_json(json!({"ok":true}))}
         if path.ends_with("/info"){return ok_json(json!({"ok":true,"info":crate::engine::cloud_refresh_info(token)}))}
-        let files:Vec<crate::api::MultiFile>=match serde_json::from_value(v["files"].clone()){Ok(f)=>f,Err(_)=>return bad(400,"文件信息无效")};
+        let files:Vec<crate::engine::CloudRefreshFile>=match serde_json::from_value(v["files"].clone()){Ok(f)=>f,Err(_)=>return bad(400,"文件信息无效")};
         return match tauri::async_runtime::block_on(crate::engine::cloud_refresh_apply(token.into(),files,app.state::<AppState>())) {
             Ok(())=>ok_json(json!({"ok":true})),Err(e)=>ok_json(json!({"ok":false,"error":e}))
         };
