@@ -16,19 +16,19 @@ struct Provider {
     models: &'static [&'static str],
 }
 
-// First entry is the latest model available on the provider's general text API.
+// First entry is the recommended text model for subtitle translation and editing.
 // Account-specific models are queried separately using the account's credentials.
 const PROVIDERS: &[Provider] = &[
     provider_entry("ollama", "本机 Ollama", "", &[]),
     provider_entry("deepseek", "DeepSeek", "https://api.deepseek.com", &["deepseek-flash", "deepseek-v4-pro"]),
-    provider_entry("kimi", "Kimi", "https://api.moonshot.cn/v1", &["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k2.6"]),
-    provider_entry("qwen", "通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1", &["qwen4-max", "qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus"]),
-    provider_entry("doubao", "豆包", "https://ark.cn-beijing.volces.com/api/v3", &["doubao-seed-2-1-pro-260915", "doubao-seed-2-1-lite-260915", "doubao-seed-2-1-turbo-260628"]),
-    provider_entry("zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", &["glm-5.3", "glm-5.3-flash", "glm-5.2"]),
-    provider_entry("openai", "OpenAI", "https://api.openai.com/v1", &["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]),
-    provider_entry("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", &["gemini-4-carbon", "gemini-4-neon", "gemini-4-argon", "gemini-4-hydrogen", "gemini-3.8-flash"]),
-    provider_entry("mimo", "小米 MiMo", "https://api.xiaomimimo.com/v1", &["mimo-v2.6-pro", "mimo-v2.6-flash"]),
-    provider_entry("anthropic", "Claude", "https://api.anthropic.com/v1", &["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]),
+    provider_entry("kimi", "Kimi", "https://api.moonshot.cn/v1", &["kimi-k2.6", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"]),
+    provider_entry("qwen", "通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1", &["qwen3.8-flash", "qwen3.7-plus", "qwen3.8-max", "qwen4-max"]),
+    provider_entry("doubao", "豆包", "https://ark.cn-beijing.volces.com/api/v3", &["doubao-seed-2-1-lite-260915", "doubao-seed-2-1-turbo-260628", "doubao-seed-2-1-pro-260915"]),
+    provider_entry("zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", &["glm-5.3-flash", "glm-5.3", "glm-5.2"]),
+    provider_entry("openai", "OpenAI", "https://api.openai.com/v1", &["gpt-6-luna", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.2-astra"]),
+    provider_entry("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", &["gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-argon", "gemini-4-neon", "gemini-4-carbon"]),
+    provider_entry("mimo", "小米 MiMo", "https://api.xiaomimimo.com/v1", &["mimo-v2.6-flash", "mimo-v2.6-pro"]),
+    provider_entry("anthropic", "Claude", "https://api.anthropic.com/v1", &["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"]),
     provider_entry("custom", "其他 OpenAI 兼容服务", "", &[]),
 ];
 
@@ -108,8 +108,10 @@ fn configured_model<'a>(service: &Provider, account: &'a Account) -> &'a str {
     if matches!((service.id, model),
         ("mimo", "mimo-v2.5-pro" | "mimo-v2.5") | ("deepseek", "deepseek-chat" | "deepseek-reasoner"))
         || (!account.explicit_model && matches!((service.id, model),
-            ("kimi", "kimi-latest") | ("qwen", "qwen-plus") | ("zhipu", "glm-4.5-flash")
-            | ("openai", "gpt-5.5-mini") | ("gemini", "gemini-3-flash") | ("anthropic", "claude-haiku-5-5")))
+            ("kimi", "kimi-latest" | "kimi-k3.1-pro") | ("qwen", "qwen-plus" | "qwen4-max")
+            | ("zhipu", "glm-4.5-flash" | "glm-5.3") | ("doubao", "doubao-seed-2-1-pro-260915")
+            | ("openai", "gpt-5.5-mini" | "gpt-6.2-astra") | ("gemini", "gemini-3-flash" | "gemini-3.8-flash" | "gemini-4-carbon")
+            | ("anthropic", "claude-fable-5-2") | ("mimo", "mimo-v2.6-pro")))
     {
         return "";
     }
@@ -171,16 +173,58 @@ impl ApiModel {
         builder.build().map_err(|_| "无法建立 AI 字幕连接".into())
     }
 
-    pub fn generate(&self, client: &Client, prompt: &str) -> Result<String, String> {
-        let messages = json!([{"role":"user","content":prompt}]);
+    fn generation_body(&self, prompt: &str, structured: bool) -> Value {
+        let mut body = json!({"model":self.model,"messages":[{"role":"user","content":prompt}]});
         if self.anthropic {
-            let body = json!({"model":self.model,"messages":messages,"max_tokens":4096});
+            body["max_tokens"] = json!(4096);
+        } else {
+            body["stream"] = json!(false);
+        }
+
+        // Only send options documented for this service and model. Compatible endpoints may reject them.
+        let disabled = || json!({"type":"disabled"});
+        match (self.base.host_str(), self.model.as_str()) {
+            (Some("api.deepseek.com"), "deepseek-flash" | "deepseek-v4-pro")
+            | (Some("api.moonshot.cn"), "kimi-k2.6")
+            | (Some("ark.cn-beijing.volces.com"), "doubao-seed-2-1-lite-260915" | "doubao-seed-2-1-turbo-260628" | "doubao-seed-2-1-pro-260915")
+            | (Some("open.bigmodel.cn"), "glm-5.2")
+            | (Some("api.anthropic.com"), "claude-haiku-5-5") => {
+                body["thinking"] = disabled();
+            }
+            (Some("dashscope.aliyuncs.com"), "qwen3.8-flash" | "qwen3.8-max" | "qwen3.7-plus" | "qwen4-max") => {
+                body["enable_thinking"] = json!(false);
+            }
+            (Some("api.openai.com"), "gpt-6-luna" | "gpt-6.1-terra") => {
+                body["reasoning_effort"] = json!("none");
+            }
+            (Some("open.bigmodel.cn"), "glm-5.3" | "glm-5.3-flash" | "glm-5.3-flashx") => {
+                body["reasoning_effort"] = json!("low");
+            }
+            (Some("generativelanguage.googleapis.com"), "gemini-3.1-flash-lite" | "gemini-3.8-flash") => {
+                body["reasoning_effort"] = json!("minimal");
+            }
+            (Some("generativelanguage.googleapis.com"), "gemini-4-hydrogen" | "gemini-4-argon" | "gemini-4-neon" | "gemini-4-carbon") => {
+                body["reasoning_effort"] = json!("low");
+            }
+            (Some("api.xiaomimimo.com"), "mimo-v2.6-flash" | "mimo-v2.6-pro" | "mimo-v2.6-pro-ultraspeed") => {
+                body["thinking"] = disabled();
+                if structured {
+                    body["response_format"] = json!({"type":"json_object"});
+                }
+            }
+            _ => {}
+        }
+        body
+    }
+
+    pub fn generate(&self, client: &Client, prompt: &str, structured: bool) -> Result<String, String> {
+        let body = self.generation_body(prompt, structured);
+        if self.anthropic {
             let reply = self.read(client.post(self.url("/messages")).json(&body))?;
             return reply["content"].as_array().into_iter().flatten()
                 .find_map(|block| block["text"].as_str()).map(str::to_owned)
                 .ok_or("AI 字幕服务没有返回文本".into());
         }
-        let body = json!({"model":self.model,"messages":messages,"stream":false});
         let reply = self.read(client.post(self.url("/chat/completions")).json(&body))?;
         reply["choices"][0]["message"]["content"].as_str().map(str::to_owned)
             .ok_or("AI 字幕服务没有返回文本".into())
@@ -279,7 +323,8 @@ fn api_models(api: &ApiModel) -> Result<Vec<String>, String> {
         let id = item["id"].as_str()?;
         let name = id.to_ascii_lowercase();
         let non_text = ["embedding", "rerank", "moderation", "transcribe", "whisper", "tts", "realtime", "image-gen", "gpt-image", "dall-e", "sora", "audio-preview"];
-        (!id.is_empty() && !non_text.iter().any(|kind| name.contains(kind))).then(|| id.to_owned())
+        (!id.is_empty() && !non_text.iter().any(|kind| name.contains(kind))
+            && !name.split(['-', '_', '/', '.']).any(|part| part == "asr")).then(|| id.to_owned())
     }).collect();
     models.sort_unstable_by(|a, b| b.cmp(a));
     models.dedup();
@@ -306,18 +351,22 @@ pub async fn subtitle_ai_models(provider_id: String, endpoint: String, key: Opti
 }
 
 #[tauri::command]
-pub async fn test_subtitle_ai(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+pub async fn test_subtitle_ai(state: State<'_, AppState>) -> Result<String, String> {
     let local = state.local.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let config = load(&local);
         let service = config.selected();
         if service.id == "ollama" {
             let models = crate::polish::models();
-            return if models.is_empty() { Err("未发现可用的本机 Ollama 模型".into()) } else { Ok(models) };
+            return if models.is_empty() { Err("未发现可用的本机 Ollama 模型".into()) } else { Ok("本机模型可用。".into()) };
         }
         let account = config.accounts.get(service.id).ok_or("请先保存服务配置")?;
         let api = ApiModel::from_account(service, account)?;
-        api_models(&api)
+        if api.model.is_empty() { return Err("请先选择或填写模型。".into()); }
+        let client = api.client(30)?;
+        let reply = api.generate(&client, "请只回复两个字：你好。", false)?;
+        if reply.trim().is_empty() { return Err("模型返回了空文本，请换一个文本模型。".into()); }
+        Ok(format!("连接成功，{} 已返回文本。", api.model))
     }).await.map_err(|_| "连接测试未完成".to_string())?
 }
 
@@ -335,15 +384,49 @@ mod tests {
         let mimo = provider("mimo").unwrap();
         let account = Account { model: "mimo-v2.5-pro".into(), ..Default::default() };
         assert_eq!(configured_model(mimo, &account), "");
+        assert_eq!(effective_model(mimo, &account), "mimo-v2.6-flash");
+        let mut account = Account { model: "mimo-v2.6-pro".into(), ..Default::default() };
+        assert_eq!(effective_model(mimo, &account), "mimo-v2.6-flash");
+        account.explicit_model = true;
         assert_eq!(effective_model(mimo, &account), "mimo-v2.6-pro");
         let qwen = provider("qwen").unwrap();
         let mut account = Account { model: "qwen-plus".into(), ..Default::default() };
-        assert_eq!(effective_model(qwen, &account), "qwen4-max");
+        assert_eq!(effective_model(qwen, &account), "qwen3.8-flash");
         account.explicit_model = true;
         assert_eq!(effective_model(qwen, &account), "qwen-plus");
-        for provider in PROVIDERS.iter().filter(|provider| !provider.url.is_empty()) {
-            assert_eq!(provider.models.first(), Some(&provider.suggested));
+        let gemini = provider("gemini").unwrap();
+        let mut account = Account { model: "gemini-3.8-flash".into(), ..Default::default() };
+        assert_eq!(effective_model(gemini, &account), "gemini-3.1-flash-lite");
+        account.explicit_model = true;
+        assert_eq!(effective_model(gemini, &account), "gemini-3.8-flash");
+    }
+
+    #[test]
+    fn subtitle_ai_defaults_use_lightweight_models_and_supported_thinking_levels() {
+        for (id, model, field, expected) in [
+            ("deepseek", "deepseek-flash", "thinking", json!({"type":"disabled"})),
+            ("kimi", "kimi-k2.6", "thinking", json!({"type":"disabled"})),
+            ("qwen", "qwen3.8-flash", "enable_thinking", json!(false)),
+            ("doubao", "doubao-seed-2-1-lite-260915", "thinking", json!({"type":"disabled"})),
+            ("zhipu", "glm-5.3-flash", "reasoning_effort", json!("low")),
+            ("openai", "gpt-6-luna", "reasoning_effort", json!("none")),
+            ("gemini", "gemini-3.1-flash-lite", "reasoning_effort", json!("minimal")),
+            ("mimo", "mimo-v2.6-flash", "thinking", json!({"type":"disabled"})),
+            ("anthropic", "claude-haiku-5-5", "thinking", json!({"type":"disabled"})),
+        ] {
+            let service = provider(id).unwrap();
+            assert_eq!(effective_model(service, &Account::default()), model);
+            let api = ApiModel::with_key(service, validated_endpoint(service.url).unwrap(), model.into(), Some("test-key".into())).unwrap();
+            let body = api.generation_body("字幕测试", true);
+            assert_eq!(body[field], expected, "{id}");
+            assert_eq!(body["messages"][0]["content"], "字幕测试");
+            assert_eq!(body["response_format"]["type"].as_str(), (id == "mimo").then_some("json_object"));
         }
+        let service = provider("custom").unwrap();
+        let api = ApiModel::with_key(service, validated_endpoint("https://example.test/v1").unwrap(), "deepseek-flash".into(), None).unwrap();
+        assert_eq!(api.generation_body("test", true), json!({
+            "model":"deepseek-flash","messages":[{"role":"user","content":"test"}],"stream":false
+        }));
     }
 
     #[test]
@@ -366,7 +449,7 @@ mod tests {
                 headers.push_str(&line);
             }
             assert!(headers.to_ascii_lowercase().contains("x-api-key: fixture-key"));
-            let body = r#"{"data":[{"id":"fixture-text"},{"id":"fixture-tts"},{"id":"fixture-text"},{"id":"text-embedding-3-small"}]}"#;
+            let body = r#"{"data":[{"id":"fixture-text"},{"id":"fixture-tts"},{"id":"fixture-asr"},{"id":"fixture-text"},{"id":"text-embedding-3-small"}]}"#;
             write!(connection.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
         });
         let api = ApiModel {
@@ -413,7 +496,7 @@ mod tests {
             });
             let api = ApiModel { base: validated_endpoint(&base).unwrap(), model: "fixture-model".into(), key: Some("fixture-key".into()), anthropic };
             let conn = Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
-            assert_eq!(api.generate(&conn, "字幕测试").unwrap(), "已翻译");
+            assert_eq!(api.generate(&conn, "字幕测试", false).unwrap(), "已翻译");
             worker.join().unwrap();
         }
     }

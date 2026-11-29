@@ -319,7 +319,7 @@ let buttonHoverHints = true;
 function isButtonTip(el) {
   return el.dataset.tipKind !== "content" &&
     !el.matches(".task-name, .fd-file-entry, .cf-file .n") &&
-    !!el.closest('button, [role="button"], input[type="button"], input[type="submit"], a.ghost, a.primary');
+    !!el.closest('button, [role="button"], input[type="button"], input[type="submit"], a.ghost, a.primary, .download-empty-sources > li');
 }
 
 function applyButtonHoverHints(value) {
@@ -1976,23 +1976,33 @@ let subtitleAiSettings = null;
 let subtitleModelsRevision = 0;
 const MANUAL_SUBTITLE_MODEL = "__manual_model__";
 
+function setSubtitleAiConnection(state = "", message = "") {
+  const status = $("subtitle-ai-connection");
+  const icon = $("subtitle-ai-connection-icon");
+  status.dataset.state = state;
+  icon.className = state === "pending" ? "spin" : "cloud-status-dot " + state;
+  status.hidden = !state;
+  $("subtitle-ai-note").hidden = !!state;
+  $("subtitle-ai-connection-text").textContent = message;
+}
+
 function renderSubtitleModelOptions(provider, model, available = null) {
   const select = $("subtitle-ai-model-choice");
   const ids = available === null ? provider.models : [
     ...provider.models.filter(id => available.includes(id)),
     ...available.filter(id => !provider.models.includes(id)),
   ];
-  const usingDefault = !model && !!provider.suggested && ids.includes(provider.suggested);
-  const choices = usingDefault || ids.includes(provider.suggested)
-    ? [new Option("默认 · " + provider.suggested, "")]
+  const hasDefault = !!provider.suggested && ids.includes(provider.suggested);
+  const choices = hasDefault
+    ? [new Option("默认 · " + provider.suggested, model === provider.suggested ? model : "")]
     : [];
   for (const id of new Set(ids)) {
-    if (id !== MANUAL_SUBTITLE_MODEL) choices.push(new Option(id, id));
+    if (id !== provider.suggested && id !== MANUAL_SUBTITLE_MODEL) choices.push(new Option(id, id));
   }
   if (model && !ids.includes(model)) choices.push(new Option("当前配置 · " + model, model));
   choices.push(new Option("手动填写模型 ID", MANUAL_SUBTITLE_MODEL));
   select.replaceChildren(...choices);
-  select.value = model || (usingDefault ? "" : MANUAL_SUBTITLE_MODEL);
+  select.value = model || (hasDefault ? "" : MANUAL_SUBTITLE_MODEL);
   $("subtitle-ai-model").value = select.value === MANUAL_SUBTITLE_MODEL ? model : "";
   $("subtitle-ai-model-manual-row").hidden = select.value !== MANUAL_SUBTITLE_MODEL;
   select._customSelect?.close();
@@ -2007,10 +2017,9 @@ function subtitleModelDraft() {
 function applySubtitleAccountModels(provider, models, model) {
   const note = $("subtitle-ai-note");
   const missingDefault = !model && provider.suggested && !models.includes(provider.suggested);
-  const fallback = missingDefault ? provider.models.find(id => models.includes(id)) : "";
-  renderSubtitleModelOptions(provider, model || fallback || "", models);
+  renderSubtitleModelOptions(provider, model, models);
   note.textContent = missingDefault
-    ? (fallback ? "当前账号未返回默认模型，已选中 " + fallback + "。" : "当前账号未返回默认模型，请选择一个可用模型。")
+    ? "当前账号未返回默认模型，请选择一个可用模型。"
     : "已加载当前账号的模型。";
 }
 
@@ -2018,6 +2027,7 @@ async function refreshSubtitleModels() {
   const id = $("subtitle-ai-provider").value;
   const provider = subtitleAiSettings?.providers.find(item => item.id === id);
   if (!provider || id === "ollama") return;
+  setSubtitleAiConnection();
   const endpoint = $("subtitle-ai-endpoint").value;
   const key = $("subtitle-ai-key").value;
   if (id !== "custom" && !key.trim() && !subtitleAiSettings.accounts[id]?.hasKey) {
@@ -2061,6 +2071,7 @@ async function loadSubtitleAiSettings() {
 }
 
 function renderSubtitleAiSettings(fetchModels = true) {
+  if (fetchModels) setSubtitleAiConnection();
   ++subtitleModelsRevision;
   $("subtitle-ai-refresh-models").disabled = false;
   const id = $("subtitle-ai-provider").value;
@@ -2089,17 +2100,21 @@ async function saveSubtitleAi(action) {
   if (buttons.some(button => button.disabled)) return;
   const provider = $("subtitle-ai-provider");
   const note = $("subtitle-ai-note");
+  const remoteTest = action === "test" && provider.value !== "ollama";
   const model = subtitleModelDraft();
+  setSubtitleAiConnection();
   if (action !== "forget" && provider.value !== "ollama" && !model && $("subtitle-ai-model-choice").value === MANUAL_SUBTITLE_MODEL) {
-    note.textContent = "请选择模型或填写模型 ID。";
+    if (remoteTest) setSubtitleAiConnection("error", "请选择模型或填写模型 ID。");
+    else note.textContent = "请选择模型或填写模型 ID。";
     return;
   }
   ++subtitleModelsRevision;
-  buttons.forEach(button => button.disabled = true);
+  const controls = [...buttons, provider, ...["subtitle-ai-model-choice", "subtitle-ai-model", "subtitle-ai-endpoint", "subtitle-ai-key"].map($)];
+  controls.forEach(control => control.disabled = true);
   $("subtitle-ai-refresh-models").disabled = true;
-  provider.disabled = true;
   syncCustomSelects();
-  note.textContent = action === "test" ? "正在测试连接…" : "正在保存…";
+  if (remoteTest) setSubtitleAiConnection("pending", "正在测试连接…");
+  else note.textContent = action === "test" ? "正在测试连接…" : "正在保存…";
   try {
     subtitleAiSettings = await invoke("save_subtitle_ai", {
       providerId: provider.value,
@@ -2111,29 +2126,28 @@ async function saveSubtitleAi(action) {
     renderSubtitleAiSettings(false);
     $("subtitle-ai-refresh-models").disabled = true;
     if (action === "test") {
-      note.textContent = "正在测试连接…";
-      const models = await invoke("test_subtitle_ai");
-      if (provider.value !== subtitleAiSettings.selected) return;
-      const selected = subtitleAiSettings.providers.find(item => item.id === provider.value);
-      if (models.length && selected && selected.id !== "ollama") {
-        applySubtitleAccountModels(selected, models, model);
-      } else {
-        note.textContent = models.length ? "本机模型可用。" : "已连接，服务未返回模型列表。";
-      }
+      if (!remoteTest) note.textContent = "正在测试连接…";
+      const message = await invoke("test_subtitle_ai");
+      if (remoteTest) setSubtitleAiConnection("ready", message);
+      else note.textContent = message;
     } else {
       note.textContent = action === "forget" ? "已清除密钥。" : "已保存。";
     }
   } catch (error) {
-    note.textContent = String(error);
+    if (remoteTest) setSubtitleAiConnection("error", "连接失败。 " + String(error));
+    else note.textContent = String(error);
   } finally {
-    buttons.forEach(button => button.disabled = false);
-    provider.disabled = false;
+    controls.forEach(control => control.disabled = false);
     $("subtitle-ai-refresh-models").disabled = false;
     syncCustomSelects();
   }
 }
 
+for (const id of ["subtitle-ai-model", "subtitle-ai-endpoint", "subtitle-ai-key"]) {
+  $(id).addEventListener("input", () => setSubtitleAiConnection());
+}
 $("subtitle-ai-model-choice").addEventListener("change", () => {
+  setSubtitleAiConnection();
   const manual = $("subtitle-ai-model-choice").value === MANUAL_SUBTITLE_MODEL;
   $("subtitle-ai-model-manual-row").hidden = !manual;
   if (manual) $("subtitle-ai-model").focus();
@@ -10249,16 +10263,12 @@ $("btn-export-feedback-log")?.addEventListener("click", async (event) => {
     button.textContent = "导出脱敏日志";
   }
 });
-$("btn-copy-diagnostics")?.addEventListener("click", async () => {
-  try { toast(await copyText(await feedbackInfo()) ? "诊断信息已复制，可粘贴到 GitHub Issue；日志可按需附加" : "复制失败"); }
-  catch (e) { toast(String(e)); }
-});
 $("btn-report-issue")?.addEventListener("click", async () => {
   try {
     const report = await feedbackInfo();
     const issue = new URL(aboutRepositoryUrl + "/issues/new");
     if ($("nav-nas")) {
-      issue.searchParams.set("body", `### 问题描述\n\n### 复现步骤\n1. \n\n### 预期与实际结果\n\n### 环境信息\n${report}\n### 日志或截图\n复现后请在「设置 → 关于 → 问题反馈」导出脱敏日志并附上生成的 .txt 文件。\n`);
+      issue.searchParams.set("body", `### 问题描述\n\n### 复现步骤\n1. \n\n### 预期与实际结果\n\n### 环境信息\n${report}\n### 日志或截图\n复现后请在「设置 → 诊断与维护 → 问题反馈」导出脱敏日志并附上生成的 .txt 文件。\n`);
     } else {
       issue.searchParams.set("template", "windows-bug.yml");
       const version = $("about-ver").textContent.trim();

@@ -383,7 +383,7 @@ mod tests {
         assert_eq!(downloadable_links("【标题-哔哩哔哩】 https://b23.tv/AbCd123"), ["https://b23.tv/AbCd123"]);
         assert_eq!(downloadable_links("magnet:?xt=urn:btih:abc"), ["magnet:?xt=urn:btih:abc"]);
         // 分享链接会弹出，网盘目录页不会弹出。
-        let quark = "https://pan.quark.cn/s/Exampl";
+        let quark = "https://pan.quark.cn/s/ExampleQuark";
         assert_eq!(downloadable_links(quark), [quark]);
         let baidu = "https://pan.baidu.com/s/1ExampleShare";
         assert_eq!(downloadable_links(&format!("链接: {baidu} 提取码: x1y2")), [format!("{baidu}?pwd=x1y2")]);

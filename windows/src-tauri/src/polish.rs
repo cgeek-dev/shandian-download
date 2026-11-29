@@ -372,7 +372,13 @@ fn fix_en(old: &str, new: Option<&str>) -> String {
 
 /// 模型返回的这批能不能用：条数、序号都要对，每条都得有中文。返回（中文，改过的英文）
 pub fn accept(reply: &str, want: usize) -> Option<Vec<(String, Option<String>)>> {
-    let v: serde_json::Value = serde_json::from_str(reply).ok()?;
+    let reply = reply.trim();
+    let json = reply.strip_prefix("```")
+        .and_then(|fenced| fenced.split_once('\n'))
+        .filter(|(language, _)| language.trim().is_empty() || language.trim().eq_ignore_ascii_case("json"))
+        .and_then(|(_, body)| body.trim_end().strip_suffix("```"))
+        .unwrap_or(reply);
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
     let arr = v["lines"].as_array()?;
     if arr.len() != want {
         return None;
@@ -422,12 +428,12 @@ fn ask(c: &reqwest::blocking::Client, model: &Model, title: &str, lines: &[Line]
     let shape = if latin { r#"{"i":序号,"en":"纠错后的英文","zh":"校对后的中文"}"# } else { r#"{"i":序号,"zh":"校对后的中文"}"# };
     let title = if matches!(model, Model::Api(_)) { "" } else { title };
     let prompt = format!(
-        "你是字幕校对。视频标题：{title}\n{task}{fix}每条保持简短，不要解释。条目数和序号必须不变，不要合并或拆分。\n前文（只作参考，不要输出）：{}\n输出 {{\"lines\":[{shape}]}}，必须包含全部 {} 条。\n{}",
+        "你是字幕校对。视频标题：{title}\n{task}{fix}每条保持简短，不要解释。条目数和序号必须不变，不要合并或拆分。\n前文（只作参考，不要输出）：{}\n仅输出有效的 JSON 对象 {{\"lines\":[{shape}]}}，必须包含全部 {} 条，不要用 Markdown 代码块。\n{}",
         context.join(" "),
         lines.len(),
         serde_json::Value::Array(items)
     );
-    if let Model::Api(api) = model { return Ok(accept(&api.generate(c, &prompt)?, lines.len())); }
+    if let Model::Api(api) = model { return Ok(accept(&api.generate(c, &prompt, true)?, lines.len())); }
     let Model::Ollama(model) = model else { unreachable!() };
     let schema = serde_json::json!({"type": "object", "properties": {"lines": {"type": "array", "items": {"type": "object", "properties": {"i": {"type": "integer"}, "en": {"type": "string"}, "zh": {"type": "string"}}, "required": ["i", "zh"]}}}, "required": ["lines"]});
     let body = serde_json::json!({"model": model, "prompt": prompt, "stream": false, "think": false, "format": schema, "options": {"temperature": 0.2}});
@@ -660,6 +666,8 @@ mod tests {
         assert!(accept(r#"{"lines":[{"i":0,"zh":"好"},{"i":0,"zh":"的"}]}"#, 2).is_none());
         assert!(accept(r#"{"lines":[{"i":0,"zh":"ok"}]}"#, 1).is_none());
         assert!(accept("not json", 1).is_none());
+        let fenced = "```json\n{\"lines\":[{\"i\":0,\"zh\":\"你好\"}]}\n```";
+        assert_eq!(accept(fenced, 1), Some(vec![("你好".into(), None)]));
     }
 
     /// 真实字幕跑一遍：SD_POLISH_SRC=文件 SD_POLISH_MODEL=模型 cargo test real_file -- --ignored --nocapture

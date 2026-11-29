@@ -1348,6 +1348,13 @@ input[type="password"]::-ms-clear {
 .subtitle-ai-model-select .select-btn { width: 100%; }
 #subtitle-ai-local-actions:empty { display: none; }
 #subtitle-ai-remote-note { white-space: normal; }
+#subtitle-ai-connection { min-height: 26px; display: flex; justify-content: flex-end; text-align: right; font-weight: 600; }
+#subtitle-ai-connection[hidden] { display: none; }
+#subtitle-ai-connection[data-state="pending"] { color: var(--text); }
+#subtitle-ai-connection[data-state="ready"] { color: var(--ok); }
+#subtitle-ai-connection[data-state="error"] { color: var(--failed); }
+#subtitle-ai-connection .spin { flex: none; width: 13px; height: 13px; }
+#subtitle-ai-connection-text { min-width: 0; overflow-wrap: anywhere; }
 
 /* 原生 select 藏起来（弹出列表是系统矩形，做不了圆角），由 .select-btn / .select-menu 接管 */
 .select { display: none; }
@@ -2422,6 +2429,8 @@ button, input, textarea, a, select, .modal-x, .win-ctrls, .search { -webkit-app-
 .set-card:is(.about-card, .maintenance-card) .set-label { width:136px; }
 .set-card .set-actions { display:flex; justify-content:flex-end; align-items:center; gap:8px; flex:0 0 216px; }
 .set-card .set-actions .ghost { width:104px; flex:none; padding:0 8px; white-space:nowrap; }
+.set-card .set-actions .settings-open-folder { display:inline-flex; align-items:center; justify-content:center; gap:4px; padding-inline:4px; }
+.settings-open-folder .ic { width:15px; height:15px; }
 .set-card .set-actions > :is(.link, .circle) { flex:none; white-space:nowrap; }
 .set-actions .ghost:disabled { opacity:.45; cursor:default; }
 
@@ -2507,9 +2516,9 @@ button, input, textarea, a, select, .modal-x, .win-ctrls, .search { -webkit-app-
 .cloud-settings-header h2 { flex:none; width:132px; margin:0; }
 #cloud-settings-target button { min-width:88px; text-align:center; }
 #cloud-settings-refresh { margin-left:auto; padding:0; }
-@media (prefers-reduced-motion: no-preference) {
-  #cloud-settings-refresh[aria-busy="true"] .ic { animation: spin 0.8s linear infinite; }
-}
+#cloud-settings-refresh .spin,
+#cloud-settings-refresh[aria-busy="true"] .ic { display:none; }
+#cloud-settings-refresh[aria-busy="true"] .spin { display:block; }
 #cloud-accounts-card { overflow-anchor:none; }
 
 #pane-settings { --settings-control-height:28px; }

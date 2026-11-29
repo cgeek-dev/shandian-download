@@ -118,7 +118,7 @@ mod channel_identity_tests {
     #[test]
     fn share_preview_and_tracking_variants_are_the_same_video() {
         let original = super::canonical_url("https://weixin.qq.com/sph/Example3f3");
-        for link in ["https://channels.weixin.qq.com/finder-preview/pages/sph?id=AL7gWeEZUL", "http://weixin.qq.com/sph/Example3f3/?from=share"] {
+        for link in ["https://channels.weixin.qq.com/finder-preview/pages/sph?id=Example3f3", "http://weixin.qq.com/sph/Example3f3/?from=share"] {
             assert_eq!(super::canonical_url(link),original);
         }
         assert_ne!(super::canonical_url("https://weixin.qq.com/sph/Examplee6aae"),original);

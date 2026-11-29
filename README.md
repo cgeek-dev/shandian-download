@@ -6,7 +6,7 @@
 
 **下载文件、网盘资源和视频合集，下载后还能处理字幕和试听音频。**
 
-[![Windows 版 0.2.40](https://img.shields.io/badge/Windows%20%E7%89%88-0.2.40-C7771A)](https://github.com/cgeek-dev/shandian-download/releases/tag/v0.2.40-windows)
+[![Windows 版 0.2.41](https://img.shields.io/badge/Windows%20%E7%89%88-0.2.41-C7771A)](https://github.com/cgeek-dev/shandian-download/releases/tag/v0.2.41-windows)
 [![实测 Windows 10 和 11](https://img.shields.io/badge/%E5%AE%9E%E6%B5%8B-Windows%2010%20%2F%2011%20x64-2563A6)](windows/README.md#已验证环境)
 [![随包扩展支持 Chrome 和 Edge](https://img.shields.io/badge/%E9%9A%8F%E5%8C%85%E6%89%A9%E5%B1%95-Chrome%20%2F%20Edge-327474)](#安装与更新)
 [![界面语言为简体中文](https://img.shields.io/badge/%E7%95%8C%E9%9D%A2-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-566478)](windows/README.md#已验证环境)
@@ -41,7 +41,7 @@
 | --- | --- |
 | **补齐合集字幕** | 新建视频下载时选字幕语言。已完成的合集可一键补齐缺失字幕，也可在抽屉里多选分集，按需重新获取。 |
 | **调整字幕样式** | 点击已完成任务的字幕标记，边预览边调中英字幕字号、字体、颜色、描边、背景和离底部的距离。可以保存、导入或导出预设，也可以给多个视频统一套用。可将支持的 SRT、VTT 转成 ASS 并保留原件。 |
-| **本地 AI 润色与翻译** | 在「设置」选好本机 Ollama 模型后，可给已有字幕润色，或把仅有的英文字幕翻译成中文。支持对选中的分集批量处理，也可恢复原字幕。 |
+| **AI 润色与翻译** | 可用本机 Ollama 或第三方 AI 润色中文字幕，也可将仅有的外语字幕翻译成中文。支持批量处理和恢复原字幕。 |
 | **本地音频试听** | 在已完成任务的文件抽屉点播放，查看波形、当前进度和总时长，拖动进度定位。支持单曲播放、单曲循环、顺序播放、列表循环与随机播放。 |
 | **视频播放** | 点击卡片或分集的播放按钮，用本机播放器打开已下载的视频。支持的种子或磁力任务也能边下边播。 |
 
@@ -50,6 +50,12 @@
 <p align="center">
   <img src="docs/images/windows-audio-playback.png" width="1000" alt="Windows 的音频文件抽屉正在试听 Pixabay 批量下载的音频，显示文件大小、波形、进度和播放模式">
 </p>
+
+### AI 字幕服务
+
+在「设置 → 视频网站工具 → AI 字幕服务」选择本机 Ollama，或接入 DeepSeek、Kimi、通义千问、豆包、智谱 GLM、OpenAI、Gemini、小米 MiMo、Claude，以及其他 OpenAI 兼容服务。第三方服务使用自己的 API Key，可刷新账号模型列表，也可手动填写模型 ID。「测试连接」会通过当前第三方模型发送一条短测试请求，确认它能返回文字。字幕处理默认使用轻量文本模型，并在服务商支持时关闭思考或选用较低档位。
+
+已有中文字幕时可润色，只有外语字幕时可翻译成中文。可对合集中的多个视频批量处理，原字幕可保留或恢复。选择第三方服务时，字幕文字会发送给该服务商，并可能按用量计费。
 
 ### 字幕样式与预览
 
