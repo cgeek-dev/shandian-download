@@ -4,17 +4,30 @@
 
 # 闪电全能下载 · Windows 版
 
-**下载文件、网盘资源和视频合集，下载后还能处理字幕和试听音频。**
+**下载文件、网盘资源和视频合集，也能批量生成双语字幕、导出带字幕的视频。**
 
-[![Windows 版 0.2.41](https://img.shields.io/badge/Windows%20%E7%89%88-0.2.41-C7771A)](https://github.com/cgeek-dev/shandian-download/releases/tag/v0.2.41-windows)
+[![Windows 版 0.2.52](https://img.shields.io/badge/Windows%20%E7%89%88-0.2.52-795EA7)](https://github.com/cgeek-dev/shandian-download/releases/tag/v0.2.52-windows)
 [![实测 Windows 10 和 11](https://img.shields.io/badge/%E5%AE%9E%E6%B5%8B-Windows%2010%20%2F%2011%20x64-2563A6)](windows/README.md#已验证环境)
 [![随包扩展支持 Chrome 和 Edge](https://img.shields.io/badge/%E9%9A%8F%E5%8C%85%E6%89%A9%E5%B1%95-Chrome%20%2F%20Edge-327474)](#安装与更新)
 [![界面语言为简体中文](https://img.shields.io/badge/%E7%95%8C%E9%9D%A2-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-566478)](windows/README.md#已验证环境)
 [![GPL-3.0 许可证](https://img.shields.io/badge/License-GPL--3.0-566478)](LICENSE)
 
-**[下载 Windows 版](https://github.com/cgeek-dev/shandian-download/releases/latest)**　·　[下载 macOS 版](https://github.com/chenmozhe008/shandian-download/releases/latest)　·　[界面展示](#界面展示)　·　[播放与字幕](#播放与字幕)　·　[下载来源](#能下载什么)　·　[安装与更新](#安装与更新)　·　[版本记录](windows/CHANGELOG.md)
+**[下载 Windows 版](https://github.com/cgeek-dev/shandian-download/releases/tag/v0.2.52-windows)**　·　[下载 macOS 版](https://github.com/chenmozhe008/shandian-download/releases/latest)　·　[批量 AI 字幕](#批量生成-ai-字幕)　·　[界面展示](#界面展示)　·　[播放与字幕](#播放与字幕)　·　[下载来源](#能下载什么)　·　[安装与更新](#安装与更新)　·　[版本记录](https://github.com/cgeek-dev/shandian-download/blob/v0.2.52-windows/windows/CHANGELOG.md)
 
 </div>
+
+## 批量生成 AI 字幕
+
+把视频文件夹拖进「生成字幕」，闪电会识别其中的视频、按集号排列并组成合集，再批量生成或翻译字幕。有现成字幕可以直接翻译，没有字幕也能从原声音轨转写。
+
+<p align="center">
+  <img src="docs/images/windows-subtitle-batch.png" width="1000" alt="闪电全能下载 Windows 的生成字幕页：拖入文件夹后展开 5 个视频的合集，前两集已生成中英字幕，第三集正在翻译至 41%，最后两集排队中">
+  <br><sub>0.2.52 版界面 · 演示任务与原创封面</sub>
+</p>
+
+- **批量导出带字幕的视频：** 多选后一起导出，也可在生成字幕时选「生成后导出视频」。
+- **本地模型：** 可用 **Ollama** 和 **llama.cpp** 处理字幕翻译和复审。
+- **第三方 AI：** 在设置中可配置 DeepSeek、Kimi、通义千问、豆包、智谱 GLM、OpenAI、Gemini、小米 MiMo、Claude，以及其他 OpenAI 兼容服务。
 
 ## 界面展示
 
@@ -41,7 +54,7 @@
 | --- | --- |
 | **补齐合集字幕** | 新建视频下载时选字幕语言。已完成的合集可一键补齐缺失字幕，也可在抽屉里多选分集，按需重新获取。 |
 | **调整字幕样式** | 点击已完成任务的字幕标记，边预览边调中英字幕字号、字体、颜色、描边、背景和离底部的距离。可以保存、导入或导出预设，也可以给多个视频统一套用。可将支持的 SRT、VTT 转成 ASS 并保留原件。 |
-| **AI 润色与翻译** | 可用本机 Ollama 或第三方 AI 润色中文字幕，也可将仅有的外语字幕翻译成中文。支持批量处理和恢复原字幕。 |
+| **AI 润色与翻译** | 可用本机 Ollama、llama.cpp 或第三方 AI 润色中文字幕，也可将仅有的外语字幕翻译成中文。支持批量处理和恢复原字幕。 |
 | **本地音频试听** | 在已完成任务的文件抽屉点播放，查看波形、当前进度和总时长，拖动进度定位。支持单曲播放、单曲循环、顺序播放、列表循环与随机播放。 |
 | **视频播放** | 点击卡片或分集的播放按钮，用本机播放器打开已下载的视频。支持的种子或磁力任务也能边下边播。 |
 
@@ -53,9 +66,9 @@
 
 ### AI 字幕服务
 
-在「设置 → 视频网站工具 → AI 字幕服务」选择本机 Ollama，或接入 DeepSeek、Kimi、通义千问、豆包、智谱 GLM、OpenAI、Gemini、小米 MiMo、Claude，以及其他 OpenAI 兼容服务。第三方服务使用自己的 API Key，可刷新账号模型列表，也可手动填写模型 ID。「测试连接」会通过当前第三方模型发送一条短测试请求，确认它能返回文字。字幕处理默认使用轻量文本模型，并在服务商支持时关闭思考或选用较低档位。
+在「设置 → 视频网站工具 → AI 字幕服务」选择本地服务或第三方服务，并配置需要的模型及 API Key。可刷新账号模型列表，也可手填模型 ID。使用第三方服务时，字幕文本会发送给该服务商，并可能按用量计费。
 
-已有中文字幕时可润色，只有外语字幕时可翻译成中文。可对合集中的多个视频批量处理，原字幕可保留或恢复。选择第三方服务时，字幕文字会发送给该服务商，并可能按用量计费。
+复审时可查看单句的时间码、原文、初译和未通过原因，只重试或手改这句，不用整集重跑。已有字幕可以保留或恢复。
 
 ### 字幕样式与预览
 
@@ -68,9 +81,11 @@
 
 | 版本 | 怎么用 |
 | --- | --- |
-| **安装版** | 运行发布页的 `setup.exe`。安装后在「设置 → 关于」可检查和安装更新，发现新版时右下角也会提示。 |
-| **便携版** | 完整解压 ZIP，再运行「闪电全能下载.exe」。从发布页获取新版，包内附有清理本机闪电数据的工具。 |
-| **浏览器扩展** | 在「设置 → 浏览器扩展」打开随包目录，按提示在 Chrome 或 Edge 加载。Windows 只接入随包扩展，商店版无法连接。 |
+| **安装版** | 下载并运行[安装版 EXE](https://github.com/cgeek-dev/shandian-download/releases/download/v0.2.52-windows/Shandian-0.2.52-Windows-x64-setup.exe)。安装后在「设置 → 关于」可检查和安装更新，发现新版时右下角也会提示。 |
+| **便携版** | 下载并完整解压[便携版 ZIP](https://github.com/cgeek-dev/shandian-download/releases/download/v0.2.52-windows/Shandian-0.2.52-Windows-x64-Portable.zip)，再运行「闪电全能下载.exe」。包内附有便携版工具。 |
+| **浏览器扩展** | 需要完整下载能力时，请在「设置 → 浏览器扩展」按指引，在实际使用的 Chrome 或 Edge 加载随包扩展。商店版无法连接 Windows 版。 |
+
+浏览器或安全软件有时会提示新发布的安装包。请从[正式发布页](https://github.com/cgeek-dev/shandian-download/releases/tag/v0.2.52-windows)下载，并按[SHA256SUMS.txt](https://github.com/cgeek-dev/shandian-download/releases/download/v0.2.52-windows/SHA256SUMS.txt)核对文件。想免安装使用，可选同一发布页的便携 ZIP，完整解压到独立文件夹后运行。
 
 ## 能下载什么
 
@@ -102,4 +117,4 @@
 
 Windows 源码在 `windows/`。桌面程序使用 **Rust / Tauri / WebView2**，随包扩展使用 **JavaScript**。下载内核使用 Gopeed，视频来源使用 yt-dlp 等工具。
 
-[Windows 问题反馈](https://github.com/cgeek-dev/shandian-download/issues/new/choose) · [Windows 源码与构建](windows/README.md) · [已合并的 Windows PR](https://github.com/chenmozhe008/shandian-download/pull/2) · [GPL-3.0 许可证](LICENSE)
+[Windows 问题反馈](https://github.com/cgeek-dev/shandian-download/issues/new/choose) · [0.2.52 源码与构建](https://github.com/cgeek-dev/shandian-download/blob/v0.2.52-windows/windows/README.md) · [已合并的 Windows PR](https://github.com/chenmozhe008/shandian-download/pull/2) · [GPL-3.0 许可证](LICENSE)
