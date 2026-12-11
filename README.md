@@ -4,30 +4,17 @@
 
 # 闪电全能下载 · Windows 版
 
-**下载文件、网盘资源和视频合集，也能批量生成双语字幕、导出带字幕的视频。**
+**下载文件、网盘资源和视频合集，下载后还能处理字幕和试听音频。**
 
-[![Windows 版 0.2.52](https://img.shields.io/badge/Windows%20%E7%89%88-0.2.52-795EA7)](https://github.com/cgeek-dev/shandian-download/releases/tag/v0.2.52-windows)
+[![Windows 版 0.2.52](https://img.shields.io/badge/Windows%20%E7%89%88-0.2.52-C7771A)](https://github.com/cgeek-dev/shandian-download/releases/tag/v0.2.52-windows)
 [![实测 Windows 10 和 11](https://img.shields.io/badge/%E5%AE%9E%E6%B5%8B-Windows%2010%20%2F%2011%20x64-2563A6)](windows/README.md#已验证环境)
 [![随包扩展支持 Chrome 和 Edge](https://img.shields.io/badge/%E9%9A%8F%E5%8C%85%E6%89%A9%E5%B1%95-Chrome%20%2F%20Edge-327474)](#安装与更新)
 [![界面语言为简体中文](https://img.shields.io/badge/%E7%95%8C%E9%9D%A2-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-566478)](windows/README.md#已验证环境)
 [![GPL-3.0 许可证](https://img.shields.io/badge/License-GPL--3.0-566478)](LICENSE)
 
-**[下载 Windows 版](https://github.com/cgeek-dev/shandian-download/releases/tag/v0.2.52-windows)**　·　[下载 macOS 版](https://github.com/chenmozhe008/shandian-download/releases/latest)　·　[批量 AI 字幕](#批量生成-ai-字幕)　·　[界面展示](#界面展示)　·　[播放与字幕](#播放与字幕)　·　[下载来源](#能下载什么)　·　[安装与更新](#安装与更新)　·　[版本记录](https://github.com/cgeek-dev/shandian-download/blob/v0.2.52-windows/windows/CHANGELOG.md)
+**[下载 Windows 版](https://github.com/cgeek-dev/shandian-download/releases/tag/v0.2.52-windows)**　·　[下载 macOS 版](https://github.com/chenmozhe008/shandian-download/releases/latest)　·　[界面展示](#界面展示)　·　[播放与字幕](#播放与字幕)　·　[下载来源](#能下载什么)　·　[安装与更新](#安装与更新)　·　[版本记录](https://github.com/cgeek-dev/shandian-download/blob/v0.2.52-windows/windows/CHANGELOG.md)
 
 </div>
-
-## 批量生成 AI 字幕
-
-把视频文件夹拖进「生成字幕」，闪电会识别其中的视频、按集号排列并组成合集，再批量生成或翻译字幕。有现成字幕可以直接翻译，没有字幕也能从原声音轨转写。
-
-<p align="center">
-  <img src="docs/images/windows-subtitle-batch.png" width="1000" alt="闪电全能下载 Windows 的生成字幕页：拖入文件夹后展开 5 个视频的合集，前两集已生成中英字幕，第三集正在翻译至 41%，最后两集排队中">
-  <br><sub>0.2.52 版界面 · 演示任务与原创封面</sub>
-</p>
-
-- **批量导出带字幕的视频：** 多选后一起导出，也可在生成字幕时选「生成后导出视频」。
-- **本地模型：** 可用 **Ollama** 和 **llama.cpp** 处理字幕翻译和复审。
-- **第三方 AI：** 在设置中可配置 DeepSeek、Kimi、通义千问、豆包、智谱 GLM、OpenAI、Gemini、小米 MiMo、Claude，以及其他 OpenAI 兼容服务。
 
 ## 界面展示
 
@@ -66,9 +53,16 @@
 
 ### AI 字幕服务
 
-在「设置 → 视频网站工具 → AI 字幕服务」选择本地服务或第三方服务，并配置需要的模型及 API Key。可刷新账号模型列表，也可手填模型 ID。使用第三方服务时，字幕文本会发送给该服务商，并可能按用量计费。
+在「设置 → 视频工具与字幕 → AI 字幕服务」可选本机 Ollama、llama.cpp，或 DeepSeek、Kimi、通义千问、豆包、智谱 GLM、OpenAI、Gemini、小米 MiMo、Claude 等第三方及其他 OpenAI 兼容服务。按需填写 API Key，刷新模型或手填模型 ID。使用第三方服务时，字幕文本会发送给该服务商，并可能按用量计费。
 
 复审时可查看单句的时间码、原文、初译和未通过原因，只重试或手改这句，不用整集重跑。已有字幕可以保留或恢复。
+
+**批量生成字幕。** 把视频文件夹拖到「生成字幕」，视频会按集号排列并组成合集。可用已有字幕翻译，也能从音轨转写，批量生成单语或双语字幕。可勾选「生成后导出视频」，也可在字幕生成后多选导出。
+
+<p align="center">
+  <a href="docs/images/windows-subtitle-batch.png"><img src="docs/images/windows-subtitle-batch.png" width="1000" alt="Windows 版生成字幕页：5 集视频按集号排列，前两集显示「中英字幕」和「已生成双语字幕」，中间两集正在生成，最后一集排队中"></a>
+  <br><sub>Windows 0.2.52 界面 · 演示任务</sub>
+</p>
 
 ### 字幕样式与预览
 
