@@ -448,6 +448,12 @@ document.addEventListener("mouseover", (e) => {
 document.addEventListener("mouseout", (e) => {
   if (e.target.closest?.("[data-tip]")) hideTip();
 });
+document.addEventListener("focusin", e => {
+  if (e.target.matches?.(".info[tabindex][data-tip]")) showTip(e.target);
+});
+document.addEventListener("focusout", e => {
+  if (e.target.matches?.(".info[tabindex][data-tip]")) hideTip();
+});
 // 切视图、滚动、点按钮时收掉，免得提示留在原地
 document.addEventListener("click", hideTip);
 window.addEventListener("scroll", hideTip, true);
@@ -2224,9 +2230,23 @@ function renderSettings() {
   renderCookies();
 }
 
-function renderWhisperStatus(message, progress = null) {
+let whisperSettings = null;
+let whisperChoice = "base";
+let whisperBusy = false;
+let whisperFailure = "";
+let whisperRevision = 0;
+
+function paintSubtitleSettingStatus(status, icon, state) {
+  status.dataset.state = state;
+  icon.className = state === "pending" ? "spin" : "cloud-status-dot " + (state || "idle");
+}
+
+function renderWhisperStatus(message, progress = null, tone = progress ? "pending" : "idle") {
   const status = $("whisper-state");
-  if (status.textContent !== message) status.textContent = message;
+  const labelText = $("whisper-state-text");
+  if (labelText.textContent !== message) labelText.textContent = message;
+  paintSubtitleSettingStatus(status, $("whisper-state-icon"), tone);
+  status.dataset.tip = message;
   const bar = $("whisper-progress");
   const label = $("whisper-percent");
   const percent = progress?.total > 0
@@ -2241,35 +2261,100 @@ function renderWhisperStatus(message, progress = null) {
   label.textContent = percent === null ? "" : " " + percent + "%";
 }
 
-async function refreshWhisperTools() {
-  const button = $("whisper-install");
-  if (!invoke || !button || button.dataset.installing) return;
-  try {
-    const ready = await invoke("whisper_ready");
-    if (button.dataset.installing) return;
-    renderWhisperStatus(ready ? "本地模型可用" : "无文本字幕时可用本机音轨转写");
-    button.hidden = ready;
-  } catch (error) {
-    if (!button.dataset.installing) renderWhisperStatus(String(error));
+function renderWhisperModels() {
+  const settings = whisperSettings;
+  const selection = settings?.models.find(item => item.id === whisperChoice);
+  const active = settings?.models.find(item => item.id === settings.active);
+  $("whisper-model-panel").querySelectorAll("[data-whisper-model]").forEach(button => {
+    const id = button.dataset.whisperModel;
+    const model = settings?.models.find(item => item.id === id);
+    button.setAttribute("aria-pressed", String(id === whisperChoice));
+    button.disabled = whisperBusy || !model;
+    if (model?.bytes) button.querySelector("[data-model-size]").textContent = Math.round(model.bytes / 1e6) + " MB";
+    const mark = button.querySelector("[data-model-mark]");
+    mark.dataset.active = String(model?.id === active?.id && !!active);
+    mark.textContent = model?.id === active?.id && active ? "当前使用" : model?.installed ? "已下载" : id === "base" ? "默认" : "";
+  });
+  const action = $("whisper-apply");
+  action.disabled = whisperBusy || !selection || selection.id === active?.id;
+  action.textContent = whisperBusy ? "处理中…" : selection?.id === active?.id && active ? "当前使用"
+    : selection?.installed && settings.toolReady ? "使用此模型" : whisperFailure ? "重试" : "下载安装";
+  $("whisper-model-note").textContent = whisperBusy ? "" : whisperFailure
+    ? "可重试续传，或通过官方地址下载。"
+    : !settings ? "正在检查本机组件…"
+    : !settings.toolReady ? "首次使用会一并安装转写工具"
+    : selection?.installed ? "模型已下载" : "仅下载选中的模型";
+  $("whisper-official").hidden = whisperBusy || !whisperFailure || !selection;
+  $("whisper-official").textContent = settings?.toolReady ? "官方下载" : "下载工具";
+  $("whisper-import").hidden = whisperBusy || !whisperFailure || !selection || selection.installed;
+  if (!whisperBusy) {
+    if (whisperFailure) renderWhisperStatus(whisperFailure, null, "error");
+    else if (active) renderWhisperStatus(active.label + " · 本地模型可用", null, "ready");
+    else if (settings) renderWhisperStatus("未安装");
   }
 }
 
-$("whisper-install")?.addEventListener("click", async () => {
-  const button = $("whisper-install");
-  button.disabled = true;
-  button.dataset.installing = "1";
-  renderWhisperStatus("正在准备安装…", {});
+async function refreshWhisperTools({keepChoice = !!whisperSettings && !$("whisper-model-panel")?.hidden} = {}) {
+  if (!invoke || !$("whisper-install") || whisperBusy) return;
+  const revision = ++whisperRevision;
   try {
-    await invoke("install_whisper");
-    renderWhisperStatus("本地模型可用");
-    button.hidden = true;
+    const settings = await invoke("whisper_models");
+    if (revision !== whisperRevision || whisperBusy || !Array.isArray(settings?.models)) return;
+    whisperSettings = settings;
+    if (!keepChoice || !settings.models.some(item => item.id === whisperChoice)) whisperChoice = settings.selected;
+    renderWhisperModels();
   } catch (error) {
-    renderWhisperStatus(String(error));
-    button.textContent = "重试安装";
-  } finally {
-    delete button.dataset.installing;
-    button.disabled = false;
+    if (revision === whisperRevision && !whisperBusy) renderWhisperStatus(String(error), null, "error");
   }
+}
+
+$("whisper-install")?.addEventListener("click", event => {
+  const button = event.currentTarget;
+  const panel = $("whisper-model-panel");
+  panel.hidden = !panel.hidden;
+  button.setAttribute("aria-expanded", String(!panel.hidden));
+  button.textContent = panel.hidden ? "选择模型" : "收起";
+  if (!panel.hidden) {
+    renderWhisperModels();
+    if (!whisperSettings) void refreshWhisperTools();
+  }
+});
+
+$("whisper-model-panel")?.addEventListener("click", event => {
+  const button = event.target.closest("[data-whisper-model]");
+  if (!button || whisperBusy || button.dataset.whisperModel === whisperChoice) return;
+  whisperChoice = button.dataset.whisperModel;
+  whisperFailure = "";
+  renderWhisperModels();
+});
+
+async function applyWhisperModel(importing = false) {
+  if (whisperBusy || !whisperSettings) return;
+  whisperBusy = true;
+  whisperRevision++;
+  const previousFailure = whisperFailure;
+  whisperFailure = "";
+  const model = whisperChoice;
+  renderWhisperModels();
+  renderWhisperStatus(importing ? "请选择已下载的语音模型…" : "正在准备语音模型…", importing ? null : {}, "pending");
+  try {
+    const result = await invoke(importing ? "import_whisper_model" : "install_whisper", {model});
+    if (importing && result === false) whisperFailure = previousFailure;
+  } catch (error) {
+    whisperFailure = String(error);
+  } finally {
+    whisperBusy = false;
+    await refreshWhisperTools({keepChoice: true});
+    renderWhisperModels();
+  }
+}
+
+$("whisper-apply")?.addEventListener("click", () => void applyWhisperModel());
+$("whisper-import")?.addEventListener("click", () => void applyWhisperModel(true));
+$("whisper-official")?.addEventListener("click", () => {
+  const choice = whisperSettings?.models.find(item => item.id === whisperChoice);
+  const url = whisperSettings?.toolReady ? choice?.downloadUrl : whisperSettings?.toolDownloadUrl;
+  if (url) void invoke("open_url", {url}).catch(error => toast(String(error)));
 });
 
 let subtitleAiSettings = null;
@@ -2277,19 +2362,22 @@ let subtitleModelsRevision = 0;
 let subtitleServiceStatus = null;
 let subtitleStatusRequest = null;
 let subtitleStatusRevision = 0;
+let llamaSubtitleDraftEdited = false;
 
 function renderSubtitleServiceStatus() {
   const status = subtitleServiceStatus;
   const id = $("subtitle-ai-provider").value;
   if (id && (!status || status.id === id)) {
     const text = status?.message || "正在检测字幕服务…";
-    setSubtitleAiConnection(status ? (status.available ? "ready" : "error") : "pending", text);
+    if (id !== "llamacpp" || !llamaSubtitleDraftEdited) {
+      setSubtitleAiConnection(status ? (status.available ? "ready" : "error") : "pending", text);
+    }
     const select = $("set-polish-model");
     if (status?.id === "ollama") {
       select.replaceChildren(...(status.models || []).map(model => new Option(model, model)));
       select.value = status.model || "";
     }
-    $("polish-model-row").hidden = !isLocalSubtitleProvider(id);
+    $("polish-model-row").hidden = id !== "ollama";
     // A pending check is not a service failure. Keep the rows in place until it resolves.
     if (status) {
       $("polish-row").hidden = !status.available;
@@ -2340,28 +2428,91 @@ function subtitleConfigChanged() {
 window.__TAURI__?.event?.listen("subtitle-ai-changed", subtitleConfigChanged);
 
 const MANUAL_SUBTITLE_MODEL = "__manual_model__";
-const isLocalSubtitleProvider = id => id === "ollama" || id === "llamacpp";
-
 function subtitleModelSelect() {
-  return $($("subtitle-ai-provider").value === "llamacpp" ? "set-polish-model" : "subtitle-ai-model-choice");
+  return $($("subtitle-ai-provider").value === "ollama" ? "set-polish-model" : "subtitle-ai-model-choice");
 }
 
-function showLocalSubtitleConfig(open) {
-  $("subtitle-ai-local-config").hidden = !open;
-  $("subtitle-ai-local-config-toggle").setAttribute("aria-expanded", String(open));
+// llama.cpp may use the GGUF path as its protocol ID. Only shorten the label.
+function subtitleModelLabel(provider, id) {
+  if (provider !== "llamacpp") return id;
+  const path = /^(?:[a-z]:[\\/]|[\\/]|\.{1,2}[\\/])/i.test(id)
+    || (/[\\/]/.test(id) && /\.gguf$/i.test(id));
+  return path ? id.split(/[\\/]/).at(-1) || id : id;
+}
+
+function subtitleDraftChanged() {
+  setSubtitleAiConnection();
+  if ($("subtitle-ai-provider").value === "llamacpp") {
+    llamaSubtitleDraftEdited = true;
+    setSubtitleAiNote("配置未保存");
+  }
+}
+
+function llamaSubtitleConnectionHint(message) {
+  if (message.includes("当前模型不在列表中")) {
+    return "当前模型已不在列表里。请点「刷新模型」后重选。";
+  }
+  if (message.includes("模型列表可读，但生成测试失败")) {
+    if (message.includes("超时")) return "模型列表可读，生成请求超时。等模型加载完再测试。";
+    const http = message.match(/HTTP \d{3}/)?.[0];
+    return http ? "模型列表可读，生成返回 " + http + "。请查看服务日志。"
+      : "模型列表可读，生成连接中断。请查看 llama-server 的日志。";
+  }
+  const catalogFailure = message.split("；模型列表也读取失败：")[1];
+  if (catalogFailure) {
+    if (/拒绝授权|HTTP (401|403)/.test(catalogFailure)) return "读取模型也未通过授权。请核对 API Key。";
+    if (/拒绝连接|无法建立.*连接/.test(catalogFailure)) {
+      return "生成和读取模型都连不上。确认 llama-server 在运行、端口正确。";
+    }
+    if (/超时/.test(catalogFailure)) return "生成和读取模型均失败，读取超时。请检查服务是否仍在运行。";
+    const http = catalogFailure.match(/HTTP \d{3}/)?.[0];
+    return http ? "读取模型也失败：" + http + "。请核对 API 地址。"
+      : "生成和读取模型都失败了。请查看服务日志。";
+  }
+  if (message.includes("请求格式无效")) return "请求格式无效。核对服务地址和 API Key。";
+  if (/本机 llama\.cpp 请填写|有效的服务地址|服务地址须使用/.test(message)) {
+    return "地址无效。填本机 API 地址，例如 http://127.0.0.1:8080/v1。";
+  }
+  if (/拒绝授权|HTTP (401|403)|填写.+API Key/.test(message)) {
+    return "授权失败。核对 llama-server 设置的 API Key。";
+  }
+  if (/超时/.test(message)) return "响应超时。等模型加载完成后再测试。";
+  if (/无法连接|拒绝连接|无法建立.*连接/.test(message)) {
+    return "连不上服务。确认 llama-server 已启动、端口填对。";
+  }
+  if (/未加载|未返回文本模型/.test(message)) {
+    return "没有可用文本模型。加载后点「刷新模型」。";
+  }
+  if (/有多个模型/.test(message)) return "检测到多个模型。请手动选一个。";
+  if (/请选择.+模型 ID|请选择或填写模型/.test(message)) {
+    return "请选择模型，或填写服务返回的模型 ID。";
+  }
+  if (/HTTP 404/.test(message)) return "找不到接口或模型。检查地址的 /v1，再刷新模型。";
+  if (/HTTP (400|422)/.test(message)) return "模型请求失败。刷新列表，核对模型 ID。";
+  if (/空文本|没有返回文本/.test(message)) return "生成接口已连通，但没有返回文本。请换文本模型。";
+  if (/无法解析|模型列表格式无效/.test(message)) {
+    return "没有返回可用文本。确认填的是 API 地址和文本模型。";
+  }
+  if (/HTTP 503/.test(message)) return "服务返回 HTTP 503。等模型加载后重试，仍失败请看服务日志。";
+  if (/HTTP 5\d\d/.test(message)) return "服务端出错。请查看 llama-server 的日志。";
+  return "";
 }
 
 function setSubtitleAiConnection(state = "", message = "") {
   const status = $("subtitle-ai-connection");
   const icon = $("subtitle-ai-connection-icon");
-  status.dataset.state = state;
-  icon.className = state === "pending" ? "spin" : "cloud-status-dot " + state;
+  const provider = $("subtitle-ai-provider").value;
+  const guide = state === "error" && provider === "llamacpp" ? llamaSubtitleConnectionHint(message) : "";
+  paintSubtitleSettingStatus(status, icon, state);
+  status.dataset.guided = String(!!guide);
   status.hidden = !state;
   $("subtitle-ai-note").hidden = !!state;
-  $("subtitle-ai-connection-text").textContent = message.replace(/^连接成功，[ ]*(.+?)[ ]*已返回文本。?$/, "连接成功 · $1");
+  $("subtitle-ai-connection-text").textContent = guide || message.replace(
+    /^连接成功，[ ]*(.+?)[ ]*已返回文本。?$/, (_, id) => "连接成功 · " + subtitleModelLabel(provider, id));
   if (message) {
-    status.dataset.tip = message;
-    status.setAttribute("aria-label", message);
+    const detail = guide ? guide + "\n" + message : message;
+    status.dataset.tip = detail;
+    status.setAttribute("aria-label", detail);
   } else {
     delete status.dataset.tip;
     status.removeAttribute("aria-label");
@@ -2386,10 +2537,20 @@ function renderSubtitleModelOptions(provider, model, available = null, keepManua
   const choices = hasDefault
     ? [new Option("默认 · " + provider.suggested, model === provider.suggested ? model : "")]
     : autoLocal ? [new Option("自动选择", "")] : [];
-  for (const id of new Set(ids)) {
-    if (id !== provider.suggested && id !== MANUAL_SUBTITLE_MODEL) choices.push(new Option(id, id));
+  const labelCounts = new Map();
+  for (const id of new Set(model ? [...ids, model] : ids)) {
+    const label = subtitleModelLabel(provider.id, id);
+    labelCounts.set(label, (labelCounts.get(label) || 0) + 1);
   }
-  if (model && !ids.includes(model)) choices.push(new Option("当前配置 · " + model, model));
+  const display = id => {
+    const label = subtitleModelLabel(provider.id, id);
+    // If two models have the same filename, keep their paths distinguishable.
+    return labelCounts.get(label) > 1 ? id : label;
+  };
+  for (const id of new Set(ids)) {
+    if (id !== provider.suggested && id !== MANUAL_SUBTITLE_MODEL) choices.push(new Option(display(id), id));
+  }
+  if (model && !ids.includes(model)) choices.push(new Option("当前配置 · " + display(model), model));
   choices.push(new Option("手动填写模型 ID", MANUAL_SUBTITLE_MODEL));
   select.replaceChildren(...choices);
   select.value = keepManual ? MANUAL_SUBTITLE_MODEL : model || (hasDefault || autoLocal ? "" : MANUAL_SUBTITLE_MODEL);
@@ -2443,12 +2604,16 @@ async function refreshSubtitleModels() {
     const models = await invoke("subtitle_ai_models", {providerId:id, endpoint, key:key || null});
     if (!isCurrent()) return;
     if (!models.length) {
-      setSubtitleAiNote(id === "llamacpp" ? "llama.cpp 未返回文本模型，请确认已加载模型后重试。" : "服务未返回模型，可从官方预设选择或手动填写。");
+      if (id === "llamacpp") setSubtitleAiConnection("error", "llama.cpp 未返回文本模型");
+      else setSubtitleAiNote("服务未返回模型，可从官方预设选择或手动填写。");
       return;
     }
     applySubtitleAccountModels(provider, models, subtitleModelDraft());
   } catch (error) {
-    if (isCurrent()) setSubtitleAiNote(String(error) + (id === "llamacpp" ? "。确认 llama-server 已启动后重试。" : "。可从官方预设选择或手动填写。"));
+    if (isCurrent()) {
+      if (id === "llamacpp") setSubtitleAiConnection("error", String(error));
+      else setSubtitleAiNote(String(error) + "。可从官方预设选择或手动填写。");
+    }
   } finally {
     if (revision === subtitleModelsRevision) button.disabled = false;
   }
@@ -2478,47 +2643,35 @@ function renderSubtitleAiSettings(fetchModels = true) {
   const provider = subtitleAiSettings?.providers.find(item => item.id === id);
   if (!provider) return;
   const account = subtitleAiSettings.accounts[id] || {};
-  const local = isLocalSubtitleProvider(id);
+  const ollama = id === "ollama";
   const llamacpp = id === "llamacpp";
-  const localSelect = $("set-polish-model");
-  const endpointRow = $("subtitle-ai-endpoint-row");
-  const keyRow = $("subtitle-ai-key-row");
-  const manualRow = $("subtitle-ai-model-manual-row");
+  llamaSubtitleDraftEdited = false;
   const refresh = $("subtitle-ai-refresh-models");
-  const advanced = $("subtitle-ai-local-config-toggle");
-  $("subtitle-ai-api").hidden = local;
-  $("subtitle-ai-remote-footer").hidden = local;
-  $("polish-model-row").hidden = !local;
-  const actions = $(local ? "subtitle-ai-local-actions" : "subtitle-ai-remote-actions");
-  actions.append($("subtitle-ai-test"), $("subtitle-ai-save"));
-  $(local ? "subtitle-ai-local-note" : "subtitle-ai-remote-note").append($("subtitle-ai-note"), $("subtitle-ai-connection"));
-  if (local) $("subtitle-ai-local-model-actions").prepend(refresh);
-  else $("subtitle-ai-api-model-row").append(refresh);
-  advanced.hidden = !llamacpp;
-  if (llamacpp) {
-    $("subtitle-ai-local-config").append(endpointRow, keyRow, manualRow);
-  } else {
-    $("subtitle-ai-api").prepend(endpointRow);
-    $("subtitle-ai-api").append(manualRow, keyRow);
-    showLocalSubtitleConfig(false);
-  }
-  endpointRow.hidden = id !== "custom" && !llamacpp;
+  $("subtitle-ai-api").hidden = ollama;
+  $("subtitle-ai-remote-footer").hidden = ollama;
+  $("polish-model-row").hidden = !ollama;
+  $(ollama ? "subtitle-ai-local-actions" : "subtitle-ai-remote-actions").append($("subtitle-ai-test"), $("subtitle-ai-save"));
+  $(ollama ? "subtitle-ai-local-note" : "subtitle-ai-remote-note").append($("subtitle-ai-note"), $("subtitle-ai-connection"));
+  $(ollama ? "subtitle-ai-local-model-actions" : "subtitle-ai-api-model-row").append(refresh);
+  $("subtitle-ai-endpoint-row").hidden = id !== "custom" && !llamacpp;
   $("subtitle-ai-endpoint").placeholder = llamacpp ? provider.url : "https://example.com/v1";
   const savedEndpoint = account.endpoint || (llamacpp ? provider.url : "");
   const previousEndpoint = $("subtitle-ai-endpoint").value;
   $("subtitle-ai-endpoint").value = savedEndpoint;
-  if (id === "ollama") {
-    if (localSelect.dataset.provider !== id) localSelect.replaceChildren();
-    localSelect.dataset.provider = id;
-  } else if (!llamacpp || localSelect.dataset.provider !== id || previousEndpoint !== savedEndpoint) {
-    if (llamacpp && localSelect.dataset.provider !== id) showLocalSubtitleConfig(false);
+  const select = subtitleModelSelect();
+  if (ollama) {
+    if (select.dataset.provider !== id) select.replaceChildren();
+    select.dataset.provider = id;
+  } else if (fetchModels || !llamacpp || select.dataset.provider !== id || previousEndpoint !== savedEndpoint
+    || subtitleModelDraft() !== (account.model || "")) {
     renderSubtitleModelOptions(provider, account.model || "");
   }
+  $("subtitle-ai-model").placeholder = llamacpp ? "填写服务返回的模型 ID" : "输入模型 ID";
   $("subtitle-ai-key").value = "";
   $("subtitle-ai-key").placeholder = account.hasKey ? "已保存" : llamacpp ? "服务设了密钥时填写" : "输入 API Key";
   $("subtitle-ai-forget").hidden = !account.hasKey;
   setSubtitleAiNote(llamacpp ? "请先启动 llama-server 并加载文本模型。"
-    : local ? "" : "使用 API 时会发送字幕文字给所选服务，可能按用量计费。");
+    : ollama ? "" : "使用 API 时会发送字幕文字给所选服务，可能按用量计费。");
   if (fetchModels && id !== "ollama" && (account.hasKey || llamacpp)) void refreshSubtitleModels();
 }
 
@@ -2530,7 +2683,7 @@ async function saveSubtitleAi(action) {
   const model = subtitleModelDraft();
   setSubtitleAiConnection();
   if (action !== "forget" && provider.value !== "ollama" && !model && subtitleModelSelect().value === MANUAL_SUBTITLE_MODEL) {
-    if (remoteTest) setSubtitleAiConnection("error", "请选择模型或填写模型 ID。");
+    if (remoteTest || provider.value === "llamacpp") setSubtitleAiConnection("error", "请选择模型或填写模型 ID。");
     else setSubtitleAiNote("请选择模型或填写模型 ID。");
     return;
   }
@@ -2554,7 +2707,7 @@ async function saveSubtitleAi(action) {
     if (action !== "test") setSubtitleAiNote(action === "forget" ? "已清除密钥。" : "已保存。");
     await refreshSubtitleService(action === "test");
   } catch (error) {
-    if (remoteTest) setSubtitleAiConnection("error", "连接失败。 " + String(error));
+    if (remoteTest || provider.value === "llamacpp") setSubtitleAiConnection("error", "连接失败。 " + String(error));
     else setSubtitleAiNote(String(error));
   } finally {
     controls.forEach(control => control.disabled = false);
@@ -2564,23 +2717,24 @@ async function saveSubtitleAi(action) {
 }
 
 for (const id of ["subtitle-ai-model", "subtitle-ai-endpoint", "subtitle-ai-key"]) {
-  $(id).addEventListener("input", () => setSubtitleAiConnection());
+  $(id).addEventListener("input", subtitleDraftChanged);
 }
 $("subtitle-ai-model-choice").addEventListener("change", () => {
-  setSubtitleAiConnection();
+  subtitleDraftChanged();
   const manual = $("subtitle-ai-model-choice").value === MANUAL_SUBTITLE_MODEL;
   $("subtitle-ai-model-manual-row").hidden = !manual;
   if (manual) $("subtitle-ai-model").focus();
-  else void rememberSubtitleSelection(subtitleModelDraft());
+  else if ($("subtitle-ai-provider").value !== "llamacpp") void rememberSubtitleSelection(subtitleModelDraft());
 });
 $("subtitle-ai-model").addEventListener("change", () => {
+  if ($("subtitle-ai-provider").value === "llamacpp") {
+    subtitleDraftChanged();
+    return;
+  }
   const model = subtitleModelDraft();
   if (model) void rememberSubtitleSelection(model);
 });
 $("subtitle-ai-refresh-models").addEventListener("click", refreshSubtitleModels);
-$("subtitle-ai-local-config-toggle").addEventListener("click", () => {
-  showLocalSubtitleConfig($("subtitle-ai-local-config").hidden);
-});
 async function rememberSubtitleSelection(model = null) {
   const provider = $("subtitle-ai-provider");
   const settings = subtitleAiSettings;
@@ -2762,7 +2916,7 @@ if (!DIALOG && window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen("tool-progress", (ev) => {
     const p = ev.payload || {};
     if (p.key === "whisper") {
-      if ($("whisper-install")?.dataset.installing) renderWhisperStatus(p.message, p);
+      if (whisperBusy) renderWhisperStatus(p.message, p);
       return;
     }
     const el = $("tool-" + p.key);
@@ -8449,7 +8603,24 @@ async function showLocalSubtitleProofread(job) {
 }
 
 function localSubtitleStageWaiting(message) {
-  return /^(?:等待|可用内存不足，等待)/.test(message || "");
+  return /^等待/.test(message || "") || localSubtitleMemoryWaiting(message);
+}
+
+function localSubtitleMemoryWaiting(message) {
+  return /^(?:可用(?:物理)?内存不足|系统提交额度接近上限)，等待/.test(message || "");
+}
+
+function localSubtitleDetailText(message, status) {
+  const text = message || "";
+  // The heading already tells users the action is in progress.
+  return status.startsWith("正在") ? text.replace(/^正在/, "") : text;
+}
+
+function setLocalSubtitleDetail(el, message, status) {
+  if (!el) return;
+  const text = localSubtitleDetailText(message, status);
+  if (el.textContent !== text) el.textContent = text;
+  el.dataset.tip = message || "";
 }
 
 function localSubtitleProgress(message) {
@@ -8854,8 +9025,11 @@ function localSubtitleGroupStats(members, exports) {
   const status = running.length ? "正在生成" : stopping ? "正在停止" : encoding ? "正在导出"
     : exporting.length ? "等待导出" : waiting ? "排队中" : paused ? "已暂停"
     : unavailable ? "有源文件不可用" : failed ? "有失败项" : done === members.length ? "已完成" : "待生成";
+  const memoryWait = !running.length && !encoding && !stopping
+    ? [...members.filter(job => job.status === "running").map(job => job.detail), ...exporting].find(localSubtitleMemoryWaiting) : "";
+  const totals = `已完成 ${done}/${members.length}${running.length > 1 ? " · " + running.length + " 项处理中" : ""}${failed ? " · " + failed + " 项失败" : ""}`;
   const summary = (!exporting.length && running.length === 1 && running[0].detail)
-    || `已完成 ${done}/${members.length}${running.length > 1 ? " · " + running.length + " 项处理中" : ""}${failed ? " · " + failed + " 项失败" : ""}`;
+    || (memoryWait ? memoryWait + " · " + totals : totals);
   const detail = summary + (paused ? " · " + paused + " 项已暂停" : "")
     + (unavailable ? " · " + unavailable + " 个源文件不可用" : "")
     + (exporting.length ? " · " + exporting.length + " 项待完成导出" : "");
@@ -8901,7 +9075,7 @@ function renderLocalSubtitleGroup(folder, visible, renderRow, button) {
         <div class="task-meta"><span class="kind">合集</span><span class="res">${members.length} 个视频</span>${visible.length < members.length ? `<span class="res">当前显示 ${visible.length} 个</span>` : ""}</div></div>
       <div class="task-tail"><div class="task-acts">${resume}${actions}${remove}${open}</div>
         <div class="task-right"><div class="main-val"${stats.running ? ' data-mode="spin"' : ""}>${taskStatusHtml(stats.status, !!stats.running)}</div>
-          <div class="sub-val subtitle-group-detail" data-tip="${escapeHtml(stats.detail)}">${escapeHtml(stats.detail)}</div></div></div>
+          <div class="sub-val subtitle-task-detail subtitle-group-detail" data-tip="${escapeHtml(stats.detail)}">${escapeHtml(localSubtitleDetailText(stats.detail, stats.status))}</div></div></div>
       <div class="bar"><i style="width:${stats.percent}%"></i></div>
     </article>
     ${expanded ? `<div class="subtitle-group-items">${visible.map(renderRow).join("")}</div>` : ""}
@@ -8983,7 +9157,7 @@ function renderLocalSubtitleTasks() {
         <div class="task-right"><div class="main-val"${working ? ' data-mode="spin"' : ""}>${taskStatusHtml(status, working)}</div>
           ${showProofread ? '<button class="sub-val subtitle-proofread-link" type="button" data-local-subtitle="proofread-details" data-tip="字幕已生成，查看沿用原文的字幕时间点和原因">校对详情</button>'
             : showReview ? '<button class="sub-val subtitle-proofread-link" type="button" data-local-subtitle="review-details">复审详情</button>'
-            : `<div class="sub-val" data-tip="${escapeHtml(detail || "")}"${running ? ' role="status"' : ""}>${escapeHtml(detail || "")}</div>`}
+            : `<div class="sub-val${running || ["wait","pausing","stopping"].includes(job.status) ? " subtitle-task-detail" : ""}" data-tip="${escapeHtml(detail || "")}"${running ? ' role="status"' : ""}>${escapeHtml(localSubtitleDetailText(detail, status))}</div>`}
         </div>
       </div>
       <div class="bar${working && percent === null ? " indet" : ""}"><i${working && percent === null ? "" : ` style="width:${working ? percent : complete && !stageWaiting ? 100 : 0}%"`}></i></div>
@@ -9255,23 +9429,19 @@ function updateLocalSubtitleProgress(id, message) {
     if (group) {
       const stats = localSubtitleGroupStats(localSubtitleTasks.filter(job => job.folder === folder), localSubtitleExports);
       updateTaskStatus(group.querySelector(".main-val"), stats.status, !!stats.running);
-      const detail = group.querySelector(".subtitle-group-detail");
-      detail.textContent = stats.detail;
-      detail.dataset.tip = stats.detail;
+      setLocalSubtitleDetail(group.querySelector(".subtitle-group-detail"), stats.detail, stats.status);
       group.querySelector(".bar i").style.width = `${stats.percent}%`;
     }
   }
   const row = list.querySelector(`[data-subtitle-job="${cssEscape(id)}"]`);
-  const label = row?.querySelector(".sub-val");
-  if (label) {
-    label.textContent = message;
-    label.dataset.tip = message;
-  }
-  const bar = row?.querySelector(".bar");
+  if (!row) return;
+  const waiting = localSubtitleStageWaiting(message);
+  const exporting = localSubtitleExports.has(id);
+  const status = waiting ? "等待中" : exporting ? "正在导出" : "正在生成";
+  setLocalSubtitleDetail(row.querySelector(".subtitle-task-detail"), message, status);
+  const bar = row.querySelector(".bar");
   if (bar) {
-    const waiting = localSubtitleStageWaiting(message);
-    const exporting = localSubtitleExports.has(id);
-    updateTaskStatus(row.querySelector(".main-val"), waiting ? "等待中" : exporting ? "正在导出" : "正在生成", !waiting);
+    updateTaskStatus(row.querySelector(".main-val"), status, !waiting);
     const percent = waiting ? 0 : localSubtitleProgress(message);
     bar.classList.toggle("indet", percent === null);
     bar.firstElementChild.style.width = percent === null ? "" : `${percent}%`;
@@ -12054,18 +12224,7 @@ $("set-polish-mode")?.addEventListener("change", (e) => {
   saveSettings();
 });
 $("set-polish-model")?.addEventListener("change", async (e) => {
-  if ($("subtitle-ai-provider").value === "llamacpp") {
-    const manual = e.target.value === MANUAL_SUBTITLE_MODEL;
-    $("subtitle-ai-model-manual-row").hidden = !manual;
-    if (manual) {
-      showLocalSubtitleConfig(true);
-      $("subtitle-ai-model").focus();
-    } else {
-      void rememberSubtitleSelection(subtitleModelDraft());
-    }
-    return;
-  }
-  if (!state.settings) return;
+  if ($("subtitle-ai-provider").value !== "ollama" || !state.settings) return;
   state.settings.settings.polishModel = e.target.value;
   await saveSettings();
   void refreshSubtitleService();
@@ -12109,7 +12268,8 @@ function renderExtensionStatus(rows) {
     el.classList.toggle("ok", kind === "connected");
     el.classList.toggle("ext-attention", kind === "older" || kind === "disabled" || kind === "enabled");
     action.hidden = kind === "browserMissing";
-    action.dataset.extensionPageAction = kind === "connected" || kind === "enabled" ? "open" : "copy";
+    // An outdated but enabled extension can still confirm opening its management page.
+    action.dataset.extensionPageAction = ["connected", "enabled", "older"].includes(kind) ? "open" : "copy";
     if (!action.disabled) renderExtensionPageAction(action, browser);
   }
 }
@@ -12337,7 +12497,7 @@ if (!DIALOG && window.__TAURI__?.event?.listen) {
       : "原下载无法继续，请暂时关闭扩展的接管下载，再回网页重新下载。");
   });
 
-  // 更新进度由后端推过来：下载带百分比，安装不带
+  // 下载显示百分比和实测速率；校验与安装显示当前阶段。
   window.__TAURI__.event.listen("update-progress", ({ payload }) => {
     if (!payload) return;
     if (payload.phase === "checking") {
@@ -12365,7 +12525,9 @@ if (!DIALOG && window.__TAURI__?.event?.listen) {
     }
     downloadingUpdate = true;
     showUpdateState(payload.phase === "installing" ? "正在安装…" :
-      payload.phase === "verifying" ? "正在校验…" : "下载 " + Math.round(payload.percent || 0) + "%");
+      payload.phase === "verifying" ? "正在校验…" :
+      "下载 " + Math.round(payload.percent || 0) + "%" +
+      (Number.isFinite(payload.bytesPerSecond) ? " · " + speed(payload.bytesPerSecond) : ""));
   });
 }
 

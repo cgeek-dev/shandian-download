@@ -11,7 +11,7 @@ const css = fs.readFileSync(path.join(ui,"style.css"),"utf8");
 const ids = ["coverHtml","thumbHtml","taskThumbHtml","collectionCoverId",
   "localSubtitleSourceState","localSubtitleSourceIssue","resetLocalSubtitleCover","loadLocalSubtitleSizes",
   "localSubtitleMembers","localSubtitleCoverMembers","localSubtitleGroupThumb","updateLocalSubtitleGroupThumb",
-  "loadLocalSubtitleCover","localSubtitleGroupStats","relinkLocalSubtitleJob"];
+  "loadLocalSubtitleCover","localSubtitleProgress","localSubtitleStageWaiting","localSubtitleMemoryWaiting","localSubtitleGroupStats","relinkLocalSubtitleJob"];
 const snippets = ids.map(name => {
   const match = source.match(new RegExp("^(?:async )?function "+name+"\\([^]*?^\\}", "m"));
   assert.ok(match,name);
@@ -75,7 +75,7 @@ const localSubtitleTasks = [
 const localSubtitleSourceInfo = new Map(), localSubtitleSourceChecked = new Map(), localSubtitleArtwork = new Map();
 let localSubtitleSourceCheck = false, localSubtitleCoverPending = false;
 const localSubtitleCoverRequests = new Map(), localLanguageChecks = new Set(), localLanguagePending = new Map();
-const localSubtitleProgress = () => null, canRemoveLocalSubtitle = job => job.status !== "running";
+const canRemoveLocalSubtitle = job => job.status !== "running";
 const saveLocalSubtitleTasks = () => {}, runLocalSubtitleQueue = () => {};
 const toast = () => {}, checkLocalSubtitleLanguage = () => calls.push(["check-language",{}]);
 const cover = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";

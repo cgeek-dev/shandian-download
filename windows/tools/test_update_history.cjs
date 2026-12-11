@@ -34,9 +34,7 @@ async function checkUI() {
   await wait(() => !$("choice").hidden);
   assert(versions() === releases.slice(0,3).map(r=>r.version).join(","), "upgrade must include all crossed versions");
   assert($("choice-desc").textContent.includes(releases[0].points[0]), "new version must be visible");
-  for (const previous of releases.slice(1,3)) {
-    assert(previous.points[0] && $("choice-desc").textContent.includes(previous.points[0]), "each previous version must include its notes");
-  }
+  assert(releases[1].points.every(point => $("choice-desc").textContent.includes(point)), "all previous version notes should be visible");
   assert(!$("choice-desc").textContent.includes("6 小时"), "cadence must not be listed");
   $("choice-foot").lastElementChild.click();
   await pending;

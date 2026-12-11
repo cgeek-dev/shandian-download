@@ -204,22 +204,38 @@ fn authorization_url(line: &str, registration: bool) -> Option<Url> {
     official.then_some(url)
 }
 
-fn install(path: &Path, setup: &Setup) -> Result<(), String> {
-    let response = reqwest::blocking::Client::builder()
+fn fetch_cli_package(url: &str, mirror: bool) -> Result<Vec<u8>, String> {
+    let mut builder = reqwest::blocking::Client::builder()
+        .https_only(true)
         .redirect(reqwest::redirect::Policy::limited(4))
-        .timeout(Duration::from_secs(60))
-        .build()
-        .and_then(|client| client.get(PACKAGE).send())
+        .connect_timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(35));
+    if mirror { builder = builder.no_proxy(); }
+    let response = builder.build()
+        .and_then(|client| client.get(url).send())
         .and_then(|response| response.error_for_status())
         .map_err(|_| "飞书下载工具获取失败，请检查网络后重试")?;
     let mut data = Vec::new();
-    response
-        .take(MAX_PACKAGE + 1)
-        .read_to_end(&mut data)
+    response.take(MAX_PACKAGE + 1).read_to_end(&mut data)
         .map_err(|_| "飞书下载工具下载中断，请重试")?;
     if data.len() as u64 > MAX_PACKAGE || format!("{:x}", Sha256::digest(&data)) != SHA256 {
         return Err("飞书下载工具校验失败，请重试".into());
     }
+    Ok(data)
+}
+
+fn install(path: &Path, setup: &Setup, accelerate: bool) -> Result<(), String> {
+    let data = match fetch_cli_package(PACKAGE, false) {
+        Ok(data) => data,
+        Err(error) if accelerate => {
+            setup.check()?;
+            setup.progress("正在选择飞书工具备用下载源…");
+            let mirror = crate::ghmirror::public_component_backup(PACKAGE, 0).ok_or(error)?;
+            setup.check()?;
+            fetch_cli_package(&mirror, true)?
+        }
+        Err(error) => return Err(error),
+    };
     setup.check()?;
     let mut zip = zip::ZipArchive::new(Cursor::new(data)).map_err(|_| "无法读取飞书下载工具")?;
     let mut executable = zip
@@ -253,15 +269,16 @@ pub async fn authorize_feishu(
 ) -> Result<(), FeishuError> {
     let setup = Setup::start(window).map_err(FeishuError::authorization_failure)?;
     let local = state.local.clone();
+    let accelerate = state.settings.lock().unwrap().github_mirror;
     tauri::async_runtime::spawn_blocking(move || {
-        authorize(&setup, &local)
+        authorize(&setup, &local, accelerate)
             .map_err(|message| FeishuError::authorization_failure(message).with_permissions(&local))
     })
     .await
     .map_err(|_| FeishuError::authorization_failure("飞书授权未完成，请重试"))?
 }
 
-fn authorize(setup: &Setup, local: &Path) -> Result<(), String> {
+fn authorize(setup: &Setup, local: &Path, accelerate: bool) -> Result<(), String> {
     setup.progress("正在检查飞书授权…");
     if feishu::executable(&local).is_some_and(|cli| cli.authorized()) {
         return Ok(());
@@ -269,7 +286,7 @@ fn authorize(setup: &Setup, local: &Path) -> Result<(), String> {
     let cli = FeishuCli::managed(&local);
     if !cli.bin.is_file() {
         setup.progress("正在准备飞书下载工具…");
-        install(&cli.bin, &setup)?;
+        install(&cli.bin, setup, accelerate)?;
     }
     setup.check()?;
     if !cli.configured() {

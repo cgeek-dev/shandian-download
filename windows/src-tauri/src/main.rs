@@ -549,6 +549,8 @@ fn main() {
             subtitle_ai::test_subtitle_ai,
             subtitle_transcribe::whisper_ready,
             subtitle_transcribe::install_whisper,
+            subtitle_transcribe::whisper_models,
+            subtitle_transcribe::import_whisper_model,
             subtitle_ai::subtitle_ai_models,
             engine::set_queue_order,
             engine::is_dev_build,

@@ -68,7 +68,7 @@ test("shows Chrome and Edge independently, and deduplicates a pending refresh",a
   assert.match(elements["ext-state-chrome"].textContent,/需重新加载.+0\.2\.50/);
   assert.match(elements["ext-state-chrome"].title,/随包版本：0\.2\.51/);
   assert.equal(elements["ext-state-edge"].textContent,"已启用，尚未连接");
-  assert.equal(elements["btn-ext-chrome"].textContent,"复制地址");
+  assert.equal(elements["btn-ext-chrome"].textContent,"打开扩展页");
   assert.equal(elements["btn-ext-edge"].textContent,"打开扩展页");
   assert.deepEqual(calls.invokes,["extension_browser_status"]);
   ctx.renderExtensionStatus([{browser:"chrome",state:"connected",version:"0.2.51"},{browser:"edge",state:"notDetected"}]);
@@ -139,9 +139,9 @@ test("waits for management tab confirmation and deduplicates repeated Settings c
   assert.deepEqual(calls.clipboard,[]);
   assert.deepEqual(calls.toasts,[]);
 });
-test("first installation and legacy builds copy the proper URL without trying to open it",async()=>{
+test("first installation and disabled extensions copy the proper URL without trying to open it",async()=>{
   const {ctx,calls,elements}=sandbox();
-  ctx.renderExtensionStatus([{browser:"chrome",state:"older"},{browser:"edge",state:"notDetected"}]);
+  ctx.renderExtensionStatus([{browser:"chrome",state:"disabled"},{browser:"edge",state:"notDetected"}]);
   await elements["btn-ext-edge"].click();
   await elements["btn-ext-chrome"].click();
   assert.deepEqual(calls.invokes,[]);
@@ -149,8 +149,22 @@ test("first installation and legacy builds copy the proper URL without trying to
   assert.match(calls.toasts[0].value,/已复制.+Edge 地址栏.+Enter/);
   assert.doesNotMatch(calls.toasts[0].value,/未能确认/);
 });
+test("older Edge retains the reload notice but opens on bridge confirmation",async()=>{
+  const open=deferred();
+  const {ctx,calls,elements}=sandbox({open});
+  ctx.renderExtensionStatus([{browser:"edge",state:"older",version:"0.2.52",bundledVersion:"0.2.53"}]);
+  assert.equal(elements["ext-state-edge"].textContent,"需重新加载 · 0.2.52");
+  assert.equal(elements["btn-ext-edge"].textContent,"打开扩展页");
+  const pending=elements["btn-ext-edge"].click();
+  assert.equal(calls.open,"edge");
+  assert.deepEqual(calls.clipboard,[]);
+  open.resolve(true);
+  await pending;
+  assert.deepEqual(calls.clipboard,[]);
+  assert.equal(elements["ext-state-edge"].textContent,"需重新加载 · 0.2.52");
+});
 test("an unsuccessful confirmed-open attempt falls back to copying or displaying the URL",async()=>{
-  const eligible=[{browser:"edge",state:"enabled"},{browser:"chrome",state:"enabled"}];
+  const eligible=[{browser:"edge",state:"older",version:"0.2.52"},{browser:"chrome",state:"enabled"}];
   const {ctx,calls,elements}=sandbox();
   ctx.renderExtensionStatus(eligible);
   await elements["btn-ext-edge"].click();

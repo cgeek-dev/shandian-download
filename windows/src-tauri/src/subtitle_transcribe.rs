@@ -15,9 +15,37 @@ use std::{
 const CLI_URL: &str = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip";
 const CLI_SHA: &str = "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b";
 const CLI_SIZE: u64 = 9_168_428;
-const MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin";
-const MODEL_SHA: &str = "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe";
-const MODEL_SIZE: u64 = 147_951_465;
+const MODEL_ORIGIN: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
+
+#[derive(Clone, Copy)]
+struct WhisperModel {
+    id: &'static str,
+    label: &'static str,
+    file: &'static str,
+    bytes: u64,
+    sha256: &'static str,
+    dtw: &'static str,
+    heavy: bool,
+}
+
+const MODELS: [WhisperModel; 3] = [
+    WhisperModel {
+        id: "base", label: "轻量版", file: "ggml-base.bin", bytes: 147_951_465,
+        sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+        dtw: "base", heavy: false,
+    },
+    WhisperModel {
+        id: "small", label: "均衡版", file: "ggml-small.bin", bytes: 487_601_967,
+        sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+        dtw: "small", heavy: true,
+    },
+    WhisperModel {
+        id: "turbo", label: "旗舰版", file: "ggml-large-v3-turbo-q5_0.bin", bytes: 574_041_195,
+        sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+        dtw: "large.v3.turbo", heavy: true,
+    },
+];
+
 const NO_WINDOW: u32 = 0x0800_0000;
 const NATIVE_FLAGS: u32 = NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS;
 pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "avi", "mov", "flv", "wmv", "webm", "m4v", "ts", "m2ts", "rmvb", "mpg", "mpeg"];
@@ -28,32 +56,120 @@ fn root(bin: &Path) -> PathBuf {
     bin.join("whisper")
 }
 
-fn ready(bin: &Path) -> bool {
-    let dir = root(bin);
-    dir.join("cli/whisper-cli.exe").is_file()
-        && fs::metadata(dir.join("ggml-base.bin")).is_ok_and(|m| m.len() == MODEL_SIZE)
+fn model_by_id(id: &str) -> Option<WhisperModel> {
+    MODELS.iter().find(|model| model.id == id).copied()
+}
+
+fn model_installed(dir: &Path, model: WhisperModel) -> bool {
+    fs::metadata(dir.join(model.file)).is_ok_and(|m| m.is_file() && m.len() == model.bytes)
+}
+
+fn requested_model(dir: &Path) -> WhisperModel {
+    fs::read_to_string(dir.join("active-model"))
+        .ok().and_then(|id| model_by_id(id.trim())).unwrap_or(MODELS[0])
+}
+
+fn active_model(dir: &Path) -> Option<WhisperModel> {
+    let preferred = requested_model(dir);
+    if !dir.join("cli/whisper-cli.exe").is_file() { return None; }
+    if model_installed(dir, preferred) { return Some(preferred); }
+    MODELS.into_iter().find(|model| model_installed(dir, *model))
+}
+
+fn save_model_selection(dir: &Path, model: WhisperModel) -> Result<(), String> {
+    let staged = Scratch::new(dir)?;
+    let file = staged.0.join("active-model");
+    fs::write(&file, model.id).map_err(|_| "无法保存语音模型选项")?;
+    fs::rename(&file, dir.join("active-model")).map_err(|_| "无法保存语音模型选项".into())
 }
 
 #[tauri::command]
 pub fn whisper_ready(state: tauri::State<'_, crate::AppState>) -> bool {
-    ready(&state.tools.dir)
+    active_model(&root(&state.tools.dir)).is_some()
 }
 
 #[tauri::command]
-pub async fn install_whisper(app: tauri::AppHandle, state: tauri::State<'_, crate::AppState>) -> Result<(), String> {
-    let bin = state.tools.dir.clone();
-    tauri::async_runtime::spawn_blocking(move || install(&app, &bin))
-        .await.map_err(|_| "语音转写组件安装未完成".to_owned())?
+pub fn whisper_models(state: tauri::State<'_, crate::AppState>) -> serde_json::Value {
+    let dir = root(&state.tools.dir);
+    let model = active_model(&dir);
+    serde_json::json!({
+        "toolReady":dir.join("cli/whisper-cli.exe").is_file(),
+        "active":model.map(|item| item.id),
+        "selected":model.unwrap_or_else(|| requested_model(&dir)).id,
+        "models":MODELS.iter().map(|model| serde_json::json!({
+            "id":model.id,"label":model.label,"bytes":model.bytes,"installed":model_installed(&dir,*model),
+            "downloadUrl":format!("{MODEL_ORIGIN}{}", model.file),
+        })).collect::<Vec<_>>(),
+        "toolDownloadUrl":CLI_URL,
+    })
 }
 
-fn install(app: &tauri::AppHandle, bin: &Path) -> Result<(), String> {
+#[tauri::command]
+pub async fn install_whisper(app: tauri::AppHandle, state: tauri::State<'_, crate::AppState>, model: Option<String>) -> Result<(), String> {
+    let bin = state.tools.dir.clone();
+    let target = match model {
+        Some(id) => model_by_id(&id).ok_or("无法识别所选语音模型")?,
+        None => requested_model(&root(&bin)),
+    };
+    let accelerate = state.settings.lock().unwrap().github_mirror;
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = install(&app, &bin, accelerate, target);
+        if let Err(error) = &result {
+            crate::app_log::record("tools", &format!("Whisper 安装失败：{error}"));
+        }
+        result
+    }).await.map_err(|_| "语音转写组件安装未完成".to_owned())?
+}
+
+#[tauri::command]
+pub async fn import_whisper_model(
+    app: tauri::AppHandle, window: tauri::WebviewWindow, state: tauri::State<'_, crate::AppState>, model: String,
+) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let target = model_by_id(&model).ok_or("无法识别所选语音模型")?;
+    let dir = root(&state.tools.dir);
+    let dialog = app.dialog().file().set_parent(&window).set_title("选择官方语音模型")
+        .add_filter("Whisper 模型", &["bin"]);
+    let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file())
+        .await.map_err(|_| "无法打开语音模型选择窗口")?;
+    let Some(file) = picked else { return Ok(false); };
+    let source = file.into_path().map_err(|_| "无法读取模型文件路径")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lock = INSTALL.try_lock().map_err(|_| "正在安装语音转写组件")?;
+        fs::create_dir_all(&dir).map_err(|_| "无法创建语音转写工具目录")?;
+        import_model_file(&source, &dir, target)?;
+        save_model_selection(&dir, target)?;
+        Ok(true)
+    }).await.map_err(|_| "语音模型导入未完成".to_owned())?
+}
+
+fn import_model_file(source: &Path, dir: &Path, model: WhisperModel) -> Result<(), String> {
+    let input = fs::File::open(source).map_err(|_| "无法打开模型文件")?;
+    if !input.metadata().is_ok_and(|meta| meta.is_file() && meta.len() == model.bytes) {
+        return Err(format!("文件大小不符，请选择 {}", model.file));
+    }
+    let temp = Scratch::new(dir)?;
+    let staged = temp.0.join(model.file);
+    let mut output = fs::File::create(&staged).map_err(|_| "无法创建模型文件")?;
+    if io::copy(&mut input.take(model.bytes + 1), &mut output).map_err(|_| "无法导入模型文件")? != model.bytes {
+        return Err("文件大小不符，模型未导入".into());
+    }
+    output.sync_all().map_err(|_| "无法保存模型文件")?;
+    drop(output);
+    let mut hash = Sha256::new();
+    io::copy(&mut fs::File::open(&staged).map_err(|_| "无法读取模型文件")?, &mut hash)
+        .map_err(|_| "无法校验模型文件")?;
+    if format!("{:x}", hash.finalize()) != model.sha256 {
+        return Err("模型校验未通过，请从官方地址重新下载".into());
+    }
+    fs::rename(&staged, dir.join(model.file)).map_err(|_| "无法保存语音模型".into())
+}
+
+fn install(app: &tauri::AppHandle, bin: &Path, accelerate: bool, model: WhisperModel) -> Result<(), String> {
     let _lock = INSTALL.try_lock().map_err(|_| "正在安装语音转写组件")?;
     let dir = root(bin);
     fs::create_dir_all(&dir).map_err(|_| "无法创建语音转写工具目录")?;
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(12))
-        .timeout(Duration::from_secs(1800))
-        .build().map_err(|_| "无法建立下载连接")?;
+    let client = component_client(false).map_err(|_| "无法建立下载连接")?;
     let report = |stage: &str, received, total, message| {
         tools::emit(app, ToolProgress {
             key: "whisper".into(),
@@ -63,9 +179,19 @@ fn install(app: &tauri::AppHandle, bin: &Path) -> Result<(), String> {
             message,
         });
     };
+    let fetch = |url: &str, path: &Path, size, digest, name| {
+        download_with_fallback(&client, url, path, size, digest, name, &report, || {
+            if !accelerate { return None; }
+            let received = fs::metadata(path).map(|m| m.len()).unwrap_or(0).min(size);
+            report("connect", received, if received > 0 { size } else { 0 }, format!("正在为{name}选择备用线路…"));
+            let mirror = crate::ghmirror::public_component_backup(url, size)?;
+            let direct = component_client(true).ok()?;
+            Some((direct, mirror))
+        })
+    };
     if !dir.join("cli/whisper-cli.exe").is_file() {
         let zip = dir.join("whisper.zip.part");
-        download(&client, CLI_URL, &zip, CLI_SIZE, CLI_SHA, "Whisper 工具", &report)?;
+        fetch(CLI_URL, &zip, CLI_SIZE, CLI_SHA, "Whisper 工具")?;
         report("extract", 0, 0, "正在解压 Whisper 工具…".into());
         let temp = Scratch::new(&dir)?;
         let mut archive = zip::ZipArchive::new(fs::File::open(&zip).map_err(|_| "无法读取工具压缩包")?)
@@ -92,17 +218,40 @@ fn install(app: &tauri::AppHandle, bin: &Path) -> Result<(), String> {
         fs::rename(&temp.0, dir.join("cli")).map_err(|_| "无法保存语音转写工具")?;
         let _ = fs::remove_file(zip);
     }
-    if !ready(bin) {
-        let temp = dir.join("ggml-base.bin.part");
-        download(&client, MODEL_URL, &temp, MODEL_SIZE, MODEL_SHA, "语音模型", &report)?;
+    if !model_installed(&dir, model) {
+        let temp = dir.join(format!("{}.part", model.file));
+        fetch(&format!("{MODEL_ORIGIN}{}", model.file), &temp, model.bytes, model.sha256, "语音模型")?;
         report("install", 0, 0, "正在安装语音模型…".into());
-        fs::rename(&temp, dir.join("ggml-base.bin")).map_err(|_| "无法保存语音模型")?;
+        fs::rename(&temp, dir.join(model.file)).map_err(|_| "无法保存语音模型")?;
     }
-    Ok(())
+    save_model_selection(&dir, model)
 }
 
-/// Keep incomplete bytes for an explicit retry, and verify before installing.
-fn download(
+fn component_client(mirror: bool) -> Result<reqwest::blocking::Client, reqwest::Error> {
+    let builder = reqwest::blocking::Client::builder()
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(12))
+        // 阻塞客户端的超时用于每次读取，不限制持续有数据的总下载时间。
+        .timeout(Duration::from_secs(35));
+    // 和下载器的镜像测速一致，镜像连接采用直连。
+    if mirror { builder.no_proxy().build() } else { builder.build() }
+}
+
+enum ComponentDownloadError {
+    Source(String),
+    Local(&'static str),
+}
+
+impl ComponentDownloadError {
+    fn describe(self) -> String {
+        match self {
+            Self::Source(message) => message,
+            Self::Local(message) => message.into(),
+        }
+    }
+}
+
+fn download_with_fallback(
     client: &reqwest::blocking::Client,
     url: &str,
     path: &Path,
@@ -110,30 +259,64 @@ fn download(
     digest: &str,
     name: &str,
     report: &impl Fn(&str, u64, u64, String),
+    pick: impl FnOnce() -> Option<(reqwest::blocking::Client, String)>,
 ) -> Result<(), String> {
+    match download_from(client, url, path, size, digest, name, report) {
+        Ok(()) => Ok(()),
+        Err(ComponentDownloadError::Local(error)) => Err(error.into()),
+        Err(ComponentDownloadError::Source(official)) => {
+            // 只有下载源异常才择速。磁盘写入等本地错误不换线。
+            let Some((alternate, mirror)) = pick() else { return Err(official); };
+            crate::app_log::record("tools", &format!("{name}官方源失败，尝试镜像：{official}"));
+            download_from(&alternate, &mirror, path, size, digest, name, report)
+                .map_err(|error| format!("{}（已尝试备用线路）", error.describe()))
+        }
+    }
+}
+
+/// 保留未完成字节，只在全部长度与 SHA-256 一致时允许安装。
+fn download_from(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    path: &Path,
+    size: u64,
+    digest: &str,
+    name: &str,
+    report: &impl Fn(&str, u64, u64, String),
+) -> Result<(), ComponentDownloadError> {
+    use ComponentDownloadError::{Local, Source};
     let mut offset = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     if offset > size {
-        fs::remove_file(path).map_err(|_| "无法清理无效的下载记录")?;
+        fs::remove_file(path).map_err(|_| Local("无法清理无效的下载记录"))?;
         offset = 0;
     }
     if offset < size {
-        report("connect", 0, 0, format!("正在连接，准备下载 {name}…"));
+        report("connect", offset, if offset > 0 { size } else { 0 }, format!("正在连接 {name}下载源…"));
         let mut request = client.get(url).header("Accept-Encoding", "identity");
         if offset > 0 { request = request.header("Range", format!("bytes={offset}-")); }
-        let response = request.send().map_err(|_| "下载中断，可重试续传")?;
+        let response = request.send().map_err(|error| {
+            let detail = if error.is_timeout() { "连接超时" } else { "连接中断" };
+            Source(format!("{name}下载{detail}，可重试续传"))
+        })?;
         let append = match response.status().as_u16() {
             200 => { offset = 0; false }
             206 if offset > 0 => {
                 let expected = format!("bytes {offset}-{}/{size}", size - 1);
                 if response.headers().get("content-range").and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
-                    return Err(format!("{name}下载返回的续传范围无效"));
+                    return Err(Source(format!("{name}下载返回的续传范围无效")));
                 }
                 true
             }
-            _ => return Err(format!("组件下载失败：HTTP {}", response.status().as_u16())),
+            _ => return Err(Source(format!("{name}下载失败：HTTP {}", response.status().as_u16()))),
         };
+        if response.content_length().is_some_and(|length| length != size - offset)
+            || response.headers().get("content-type").and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.to_ascii_lowercase().starts_with("text/html"))
+        {
+            return Err(Source(format!("{name}下载响应与预期文件不符")));
+        }
         let mut file = fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append)
-            .open(path).map_err(|_| "无法写入组件下载文件")?;
+            .open(path).map_err(|_| Local("无法写入组件下载文件"))?;
         let mut response = response.take(size - offset + 1);
         let mut buf = vec![0; 64 * 1024];
         let mut received = offset;
@@ -145,9 +328,14 @@ fn download(
                 Ok(0) => break,
                 Ok(count) => count,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => return Err("下载中断，可重试续传".into()),
+                Err(error) if error.kind() == io::ErrorKind::TimedOut =>
+                    return Err(Source(format!("{name}下载超时，可重试续传"))),
+                Err(_) => return Err(Source(format!("{name}下载中断，可重试续传"))),
             };
-            file.write_all(&buf[..count]).map_err(|_| "无法写入组件下载文件")?;
+            if count as u64 > size - received {
+                return Err(Source(format!("{name}实际下载大小超出预期")));
+            }
+            file.write_all(&buf[..count]).map_err(|_| Local("无法写入组件下载文件"))?;
             received += count as u64;
             if received == size || last_report.elapsed() >= Duration::from_millis(250) {
                 report("download", received.min(size), size, message.clone());
@@ -155,17 +343,17 @@ fn download(
             }
         }
     }
-    let mut file = fs::File::open(path).map_err(|_| "未找到下载文件")?;
-    if file.metadata().map(|m| m.len()).unwrap_or(0) != size {
-        return Err("组件尚未完整下载，可重试续传".into());
+    let mut file = fs::File::open(path).map_err(|_| Local("未找到下载文件"))?;
+    if file.metadata().map_err(|_| Local("无法读取下载文件大小"))?.len() != size {
+        return Err(Source(format!("{name}尚未完整下载，可重试续传")));
     }
     report("verify", 0, 0, format!("正在校验 {name}…"));
     let mut hash = Sha256::new();
-    io::copy(&mut file, &mut hash).map_err(|_| "无法校验下载文件")?;
+    io::copy(&mut file, &mut hash).map_err(|_| Local("无法校验下载文件"))?;
     if format!("{:x}", hash.finalize()) != digest {
         drop(file);
-        let _ = fs::remove_file(path);
-        return Err("组件校验失败，请重新下载".into());
+        fs::remove_file(path).map_err(|_| Local("组件校验失败，无法清理无效文件"))?;
+        return Err(Source(format!("{name}校验失败，请重新下载")));
     }
     Ok(())
 }
@@ -267,15 +455,14 @@ fn detect_language_with_progress(
     if let Some(language) = container_language(media, bin) {
         return Some(language);
     }
-    if !ready(bin) { return None; }
+    let dir = root(bin);
+    let model = active_model(&dir)?;
     let wait = |reason| progress(match reason {
-        crate::subtitle_cpu::WaitReason::Memory => "可用内存不足，等待检测原声语言…",
+        crate::subtitle_cpu::WaitReason::Ram => "可用物理内存不足，等待检测原声语言…",
+        crate::subtitle_cpu::WaitReason::Commit => "系统提交额度接近上限，等待检测原声语言…",
         crate::subtitle_cpu::WaitReason::Busy => "等待检测原声语言…",
     });
-    let _turn = match active {
-        Some(active) => crate::subtitle_cpu::native_while(active, wait)?,
-        None => crate::subtitle_cpu::transcription(wait),
-    };
+    let _turn = crate::subtitle_cpu::whisper_while(model.heavy, active, wait)?;
     progress("正在检测原声语言…");
     // Inspect a short sample and keep analysis outside the media folder.
     let scratch = Scratch::new(&std::env::temp_dir()).ok()?;
@@ -286,9 +473,8 @@ fn detect_language_with_progress(
         return None;
     }
     if active.is_some_and(|active| !active()) { return None; }
-    let dir = root(bin);
     let threads = crate::subtitle_cpu::plan().threads.min(2).to_string();
-    let output = subtitle_jobs::output(Command::new(dir.join("cli/whisper-cli.exe")).arg("-m").arg(dir.join("ggml-base.bin"))
+    let output = subtitle_jobs::output(Command::new(dir.join("cli/whisper-cli.exe")).arg("-m").arg(dir.join(model.file))
         .arg("-f").arg(wav).args(["-l", "auto", "--detect-language", "-ng", "-t", &threads])
         .creation_flags(NATIVE_FLAGS)).ok()?;
     if !output.status.success() { return None; }
@@ -346,17 +532,19 @@ fn source_impl(video: &Path, bin: &Path, original: bool, force_transcribe: bool,
             return move_subtitle(&srt, dest).map(|path| SubtitleSource { path, language: audio_language });
         }
     }
-    if !ready(bin) {
+    let dir = root(bin);
+    let Some(model) = active_model(&dir) else {
         return Err(if force_transcribe {
             "从音轨重新转写需要先在「设置 → 视频工具与字幕」安装本地语音转写"
         } else {
             "文件没有可提取的文本字幕。请在「设置 → 视频工具与字幕」安装本地语音转写"
         }.into());
-    }
-    let _turn = crate::subtitle_cpu::native_while(&subtitle_jobs::active, |reason| {
+    };
+    let _turn = crate::subtitle_cpu::whisper_while(model.heavy, Some(&subtitle_jobs::active), |reason| {
         use crate::subtitle_cpu::WaitReason;
         progress(match reason {
-            WaitReason::Memory => "可用内存不足，等待转写…",
+            WaitReason::Ram => "可用物理内存不足，等待转写…",
+            WaitReason::Commit => "系统提交额度接近上限，等待转写…",
             WaitReason::Busy => "等待本地语音转写…",
         });
     }).ok_or(subtitle_jobs::CANCELLED)?;
@@ -369,10 +557,9 @@ fn source_impl(video: &Path, bin: &Path, original: bool, force_transcribe: bool,
         return Err("无法提取可转写的音轨".into());
     }
     progress("正在本地语音转写…");
-    let dir = root(bin);
     let prefix = temp.0.join("voice");
-    let logged_language = run_whisper(Command::new(dir.join("cli/whisper-cli.exe")).arg("-m").arg(dir.join("ggml-base.bin"))
-        .arg("-f").arg(&wav).args(["-l", "auto", "-ng", "-t", &threads, "-nfa", "-sns", "-sow", "-dtw", "base", "-pp", "-osrt", "-ojf", "-of"]).arg(&prefix), &progress)?;
+    let logged_language = run_whisper(Command::new(dir.join("cli/whisper-cli.exe")).arg("-m").arg(dir.join(model.file))
+        .arg("-f").arg(&wav).args(["-l", "auto", "-ng", "-t", &threads, "-nfa", "-sns", "-sow", "-dtw", model.dtw, "-pp", "-osrt", "-ojf", "-of"]).arg(&prefix), &progress)?;
     let output = prefix.with_extension("srt");
     let data = fs::read(prefix.with_extension("json")).ok().and_then(|json| serde_json::from_slice(&json).ok());
     let language = data.as_ref().and_then(whisper_json_language).or(logged_language).or(audio_language);
@@ -740,7 +927,8 @@ pub(crate) fn export_with_caption(
     // before acquiring the heavy native slot. Release it before publication.
     let turn = crate::subtitle_cpu::native_while(&active, |reason| {
         progress(match reason {
-            crate::subtitle_cpu::WaitReason::Memory => "可用内存不足，等待导出视频…",
+            crate::subtitle_cpu::WaitReason::Ram => "可用物理内存不足，等待导出视频…",
+            crate::subtitle_cpu::WaitReason::Commit => "系统提交额度接近上限，等待导出视频…",
             crate::subtitle_cpu::WaitReason::Busy => "等待视频压制资源…",
         });
     }).ok_or_else(cancelled)?;
@@ -837,6 +1025,121 @@ fn move_subtitle(source: &Path, dest: PathBuf) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn serve_component<F>(serve: F) -> (String, std::thread::JoinHandle<()>)
+    where F: FnOnce(String, std::net::TcpStream) + Send + 'static {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            use std::io::BufRead;
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut reader = std::io::BufReader::new(&mut stream);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+                request.push_str(&line);
+            }
+            serve(request.to_ascii_lowercase(), stream);
+        });
+        (url, server)
+    }
+
+    #[test]
+    fn whisper_presets_keep_existing_base_and_activate_only_requested_file() {
+        let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
+        let dir = &scratch.0;
+        let cli = dir.join("cli");
+        fs::create_dir(&cli).unwrap();
+        fs::write(cli.join("whisper-cli.exe"), "").unwrap();
+        let base = model_by_id("base").unwrap();
+        let small = model_by_id("small").unwrap();
+        assert!(model_by_id("../ggml-small.bin").is_none());
+        assert_eq!(requested_model(dir).id, "base");
+        fs::File::create(dir.join(base.file)).unwrap().set_len(base.bytes).unwrap();
+        assert_eq!(active_model(dir).map(|model| model.id), Some("base"));
+        fs::File::create(dir.join(small.file)).unwrap().set_len(16).unwrap();
+        save_model_selection(dir, small).unwrap();
+        assert_eq!(active_model(dir).map(|model| model.id), Some("base"));
+        fs::File::create(dir.join(small.file)).unwrap().set_len(small.bytes).unwrap();
+        assert_eq!(active_model(dir).map(|model| model.dtw), Some("small"));
+        save_model_selection(dir, base).unwrap();
+        assert_eq!(active_model(dir).map(|model| model.id), Some("base"));
+        assert!(model_installed(dir, small));
+        assert_eq!(model_by_id("turbo").unwrap().dtw, "large.v3.turbo");
+    }
+
+    #[test]
+    fn whisper_manual_import_refuses_wrong_bytes_and_preserves_existing_model() {
+        let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
+        let dir = &scratch.0;
+        let bytes = b"fixture contents";
+        let hash = format!("{:x}", Sha256::digest(bytes));
+        let model = WhisperModel { file: "check.bin", bytes: bytes.len() as u64,
+            sha256: Box::leak(hash.into_boxed_str()), ..MODELS[0] };
+        let source = dir.join("standalone.bin");
+        fs::write(&source, bytes).unwrap();
+        import_model_file(&source, dir, model).unwrap();
+        fs::write(&source, b"bad fixture data").unwrap();
+        assert!(import_model_file(&source, dir, model).unwrap_err().contains("校验"));
+        assert_eq!(fs::read(dir.join(model.file)).unwrap(), bytes);
+        assert!(source.is_file());
+    }
+
+    #[test]
+    fn whisper_component_resume_uses_existing_bytes_on_mirror_and_checks_sha256() {
+        let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
+        let path = scratch.0.join("component.part");
+        let body = b"abcdefgh";
+        let digest = format!("{:x}", Sha256::digest(body));
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        for (tail, succeeds) in [("defgh", true), ("12345", false)] {
+            fs::write(&path, b"abc").unwrap();
+            let (origin, official) = serve_component(|request, mut stream| {
+                assert!(request.contains("range: bytes=3-"));
+                stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n").unwrap();
+            });
+            let (mirror, alternate) = serve_component(move |request, mut stream| {
+                assert!(request.contains("range: bytes=3-"));
+                write!(stream, "HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 3-7/8\r\n\r\n{tail}").unwrap();
+            });
+            let result = download_with_fallback(
+                &client, &origin, &path, 8, &digest, "语音模型", &|_, _, _, _| {},
+                || Some((client.clone(), mirror)),
+            );
+            official.join().unwrap();
+            alternate.join().unwrap();
+            if succeeds {
+                assert_eq!(result, Ok(()));
+                assert_eq!(fs::read(&path).unwrap(), body);
+            } else {
+                assert!(result.unwrap_err().contains("语音模型校验失败"));
+                assert!(!path.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn whisper_component_fast_official_download_skips_mirrors() {
+        let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
+        let path = scratch.0.join("component.part");
+        let body = b"good";
+        let digest = format!("{:x}", Sha256::digest(body));
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let (origin, server) = serve_component(|request, mut stream| {
+            assert!(!request.contains("range:"));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ngood").unwrap();
+        });
+        let result = download_with_fallback(
+            &client, &origin, &path, 4, &digest, "Whisper 工具", &|_, _, _, _| {},
+            || panic!("a successful official download does not use mirrors"),
+        );
+        server.join().unwrap();
+        assert_eq!(result, Ok(()));
+        assert_eq!(fs::read(&path).unwrap(), body);
+    }
+
 
     // Test helper for jobs with a known final tag.
     fn write_local_caption(

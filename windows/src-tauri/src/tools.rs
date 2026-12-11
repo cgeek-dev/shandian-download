@@ -5,9 +5,8 @@
 // Application Support/…/bin 下，启动时缺了就下、每周查一次新版；这里照同一套逻辑：
 //   - 放在 %APPDATA%\com.shandian.windows\bin
 //   - 找不到就下载，装好后启动时静默检查更新（超过 7 天看一次版本）
-//   - 下载地址优先 GitHub 直连，失败依次走国内镜像（这台机器实测直连 GitHub 常超时）
-//
-// 为什么单独写下载器而不复用内核：内核是 Go 写的子进程，它只认下载任务，不负责装工具。
+//   - 先走官方源；备用 GitHub 线路共用下载器的择速逻辑，并在安装前比对官方校验。
+// 安装进度仍显示在工具设置里，不往普通下载列表添加任务。
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -15,6 +14,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tauri::{Emitter, Manager, State};
 
 use crate::AppState;
@@ -22,20 +22,59 @@ use crate::AppState;
 /// yt-dlp 官方单文件版。目录版在 Windows 上没必要（单文件启动本来就快），
 /// 而单文件版可以直接 -U 自更新，所以这里选 yt-dlp.exe
 const YTDLP_NAME: &str = "yt-dlp.exe";
-const YTDLP_URLS: &[&str] = &[
-    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
-    "https://ghfast.top/https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
-    "https://gh-proxy.com/https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
-];
+const YTDLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+const YTDLP_RELEASE: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
 
 const FFMPEG_NAME: &str = "ffmpeg.exe";
-/// gyan.dev 的 essentials 包（约 35 MB zip，解压后只取 ffmpeg.exe）。
-/// 备选是 BtbN 的 GitHub 构建，体积大一倍但更及时
-const FFMPEG_URLS: &[&str] = &[
-    "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
-    "https://ghfast.top/https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
-];
+const FFMPEG_GYAN: &str = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+const FFMPEG_GITHUB: &str = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip";
+const FFMPEG_RELEASE: &str = "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest";
+const FFMPEG_ASSET: &str = "ffmpeg-master-latest-win64-gpl.zip";
+const MAX_TOOL_BYTES: u64 = 512 << 20;
+
+struct ToolAsset {
+    size: u64,
+    digest: String,
+}
+
+fn find_tool_asset(release: &serde_json::Value, filename: &str) -> Option<ToolAsset> {
+    if release["draft"].as_bool() == Some(true) { return None; }
+    let mut matches = release["assets"].as_array()?.iter().filter(|asset| {
+        asset["name"].as_str() == Some(filename) && asset["state"].as_str() == Some("uploaded")
+    });
+    let asset = matches.next()?;
+    if matches.next().is_some() { return None; }
+    let size = asset["size"].as_u64().filter(|&n| n > 0 && n <= MAX_TOOL_BYTES)?;
+    let digest = asset["digest"].as_str()?.strip_prefix("sha256:")?;
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    Some(ToolAsset { size, digest: digest.to_ascii_lowercase() })
+}
+
+fn official_tool_asset(key: &str) -> Option<ToolAsset> {
+    let (metadata, filename) = if key == "ffmpeg" {
+        (FFMPEG_RELEASE, FFMPEG_ASSET)
+    } else {
+        (YTDLP_RELEASE, YTDLP_NAME)
+    };
+    let response = reqwest::blocking::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() < 3 && attempt.url().host_str() == Some("api.github.com") {
+                attempt.follow()
+            } else { attempt.stop() }
+        }))
+        .timeout(Duration::from_secs(10))
+        .user_agent(crate::settings::user_agent())
+        .build().ok()?
+        .get(metadata)
+        .header("Accept", "application/vnd.github+json")
+        .send().ok()?.error_for_status().ok()?;
+    let mut body = Vec::new();
+    response.take((1 << 20) + 1).read_to_end(&mut body).ok()?;
+    if body.len() > 1 << 20 { return None; }
+    let release = serde_json::from_slice(&body).ok()?;
+    find_tool_asset(&release, filename)
+}
 
 const WEEK: u64 = 7 * 86400;
 
@@ -118,6 +157,7 @@ impl Tools {
 
     /// 需要时下载。force = true 时不管有没有都重下（「更新」按钮用）
     pub fn install(&self, app: &tauri::AppHandle, key: &str, force: bool) -> Result<ToolState, String> {
+        if !matches!(key, "ffmpeg" | "yt-dlp") { return Err("不支持的工具".into()); }
         {
             let mut busy = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
             if busy.as_deref() == Some(key) {
@@ -141,14 +181,23 @@ impl Tools {
         }
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("建目录失败：{e}"))?;
 
-        let urls: Vec<&str> = if key == "ffmpeg" {
-            FFMPEG_URLS.to_vec()
-        } else {
-            YTDLP_URLS.to_vec()
-        };
+        let accelerate = app.state::<AppState>().settings.lock().unwrap().github_mirror;
+        let urls: &[&str] = if key == "ffmpeg" { &[FFMPEG_GYAN, FFMPEG_GITHUB] } else { &[YTDLP_URL] };
         let mut last_err = String::new();
-        for url in urls {
-            match self.fetch(app, key, url) {
+        for (index, &url) in urls.iter().enumerate() {
+            let mut outcome = self.fetch(app, key, url, None);
+            if outcome.is_err() && accelerate && matches!(url, FFMPEG_GITHUB | YTDLP_URL) {
+                emit(app, ToolProgress {
+                    key: key.into(), stage: "download".into(), received: 0, total: 0,
+                    message: "正在选择备用下载源…".into(),
+                });
+                if let Some(asset) = official_tool_asset(key) {
+                    if let Some(mirror) = crate::ghmirror::public_component_backup(url, asset.size) {
+                        outcome = self.fetch(app, key, &mirror, Some(&asset));
+                    }
+                }
+            }
+            match outcome {
                 Ok(()) => {
                     let st = self.state(key);
                     emit(app, ToolProgress {
@@ -162,14 +211,12 @@ impl Tools {
                 }
                 Err(e) => {
                     last_err = e.clone();
-                    // 换下一个源之前告诉界面一句，用户能看到在换镜像
-                    emit(app, ToolProgress {
-                        key: key.into(),
-                        stage: "download".into(),
-                        received: 0,
-                        total: 0,
-                        message: format!("这个源不行（{e}），换下一个"),
-                    });
+                    if index + 1 < urls.len() {
+                        emit(app, ToolProgress {
+                            key: key.into(), stage: "download".into(), received: 0, total: 0,
+                            message: "正在换备用下载源…".into(),
+                        });
+                    }
                 }
             }
         }
@@ -184,22 +231,32 @@ impl Tools {
     }
 
     /// 从一个地址下载并装好（yt-dlp 直接落盘，ffmpeg 解 zip 取 exe）
-    fn fetch(&self, app: &tauri::AppHandle, key: &str, url: &str) -> Result<(), String> {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(180))
-            .connect_timeout(Duration::from_secs(15))
-            .user_agent(crate::settings::user_agent())
-            .build()
-            .map_err(|e| e.to_string())?;
-
-        let resp = client.get(url).send().map_err(|e| e.to_string())?;
-        if !resp.status().is_success() {
+    fn fetch(&self, app: &tauri::AppHandle, key: &str, url: &str, expected: Option<&ToolAsset>) -> Result<(), String> {
+        let mut builder = reqwest::blocking::Client::builder()
+            .https_only(true)
+            .timeout(Duration::from_secs(35))
+            .connect_timeout(Duration::from_secs(12))
+            .user_agent(crate::settings::user_agent());
+        if expected.is_some() { builder = builder.no_proxy(); }
+        let client = builder.build().map_err(|_| "无法建立工具下载连接")?;
+        let resp = client.get(url).header("Accept-Encoding", "identity").send()
+            .map_err(|e| if e.is_timeout() { "连接下载源超时" } else { "无法连接下载源" })?;
+        if resp.status().as_u16() != 200 {
             return Err(format!("HTTP {}", resp.status().as_u16()));
         }
-        let total = resp.content_length().unwrap_or(0);
+        if resp.headers().get("content-type").and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().starts_with("text/html"))
+        {
+            return Err("下载源未返回工具文件".into());
+        }
+        let total = expected.map(|asset| asset.size).or_else(|| resp.content_length()).unwrap_or(0);
+        if total > MAX_TOOL_BYTES || (total > 0 && resp.content_length().is_some_and(|len| len != total)) {
+            return Err("工具下载大小与发布记录不一致".into());
+        }
         let tmp = self.dir.join(format!(".{key}.part"));
         let mut file = std::fs::File::create(&tmp).map_err(|e| format!("写临时文件失败：{e}"))?;
         let mut got: u64 = 0;
+        let mut hash = expected.map(|_| Sha256::new());
         let mut resp = resp;
         let mut buf = vec![0u8; 64 * 1024];
         loop {
@@ -207,8 +264,12 @@ impl Tools {
             if n == 0 {
                 break;
             }
-            file.write_all(&buf[..n]).map_err(|e| format!("写盘失败：{e}"))?;
             got += n as u64;
+            if got > MAX_TOOL_BYTES || (total > 0 && got > total) {
+                return Err("工具下载大小超出预期".into());
+            }
+            file.write_all(&buf[..n]).map_err(|e| format!("写盘失败：{e}"))?;
+            if let Some(hash) = hash.as_mut() { hash.update(&buf[..n]); }
             // 每 256 KB 报一次，界面进度条才跟得上
             if got % (256 * 1024) < 64 * 1024 {
                 emit(app, ToolProgress {
@@ -220,11 +281,15 @@ impl Tools {
                 });
             }
         }
-        file.flush().ok();
+        file.flush().map_err(|e| format!("保存工具失败：{e}"))?;
         drop(file);
         if total > 0 && got != total {
             let _ = std::fs::remove_file(&tmp);
             return Err(format!("只下到 {got}/{total} 字节"));
+        }
+        if expected.zip(hash).is_some_and(|(asset, hash)| format!("{:x}", hash.finalize()) != asset.digest) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("备用下载源的工具校验失败，未安装".into());
         }
 
         if key == "ffmpeg" {
@@ -236,12 +301,14 @@ impl Tools {
                 message: "正在解压".into(),
             });
             let out = self.dir.join(FFMPEG_NAME);
-            let ok = extract_member(&tmp, "ffmpeg.exe", &out);
+            let staged = self.dir.join(".ffmpeg.exe.part");
+            let result = extract_member(&tmp, "ffmpeg.exe", &staged)
+                .and_then(|()| std::fs::rename(&staged, &out).map_err(|e| busy_hint(FFMPEG_NAME, &e)));
             let _ = std::fs::remove_file(&tmp);
-            ok?
+            if result.is_err() { let _ = std::fs::remove_file(&staged); }
+            result?;
         } else {
             let out = self.dir.join(YTDLP_NAME);
-            let _ = std::fs::remove_file(&out);
             std::fs::rename(&tmp, &out).map_err(|e| busy_hint(YTDLP_NAME, &e))?;
         }
         Ok(())
@@ -460,4 +527,28 @@ pub fn bootstrap(app: &tauri::AppHandle) {
         let tools = Tools { dir };
         tools.ensure_async(app);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn toolkit_backup_requires_exact_official_filename_size_and_sha256() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let mut response = json!({"assets": [
+            {"name": "tool.exe.sig", "state": "uploaded", "digest": digest, "size": 200},
+            {"name": "tool.exe", "state": "uploaded", "digest": digest, "size": 12000}
+        ]});
+        let asset = find_tool_asset(&response, "tool.exe").unwrap();
+        assert_eq!(asset.size, 12000);
+        assert_eq!(asset.digest, "a".repeat(64));
+        assert!(find_tool_asset(&response, "other.exe").is_none());
+        response["assets"][1]["digest"] = json!("sha256:invalid");
+        assert!(find_tool_asset(&response, "tool.exe").is_none());
+        response["assets"][1]["digest"] = json!(digest);
+        response["assets"][1]["size"] = json!(MAX_TOOL_BYTES + 1);
+        assert!(find_tool_asset(&response, "tool.exe").is_none());
+    }
 }

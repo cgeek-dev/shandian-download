@@ -1,4 +1,5 @@
 // Windows 更新只接受当前版别的完整 NSIS 安装包。GitHub HTTPS 是哈希的可信来源。
+// NAS 安装包只从用户配置的 NAS 拉取，GitHub 上发布其版本、大小和哈希，不发布私有安装包。
 use std::{
     fs,
     io::{Read, Write},
@@ -8,10 +9,10 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         OnceLock,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use reqwest::blocking::{Client, Response};
+use reqwest::{blocking::{Client, Response}, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -249,24 +250,39 @@ fn json_body<T: serde::de::DeserializeOwned>(response: Response, limit: u64) -> 
         .map_err(|_| "更新信息格式不正确".into())
 }
 
-fn client(url: &str) -> Result<Client, String> {
+fn official_download_host(url: &Url) -> bool {
+    matches!(url.host_str(), Some("github.com" | "release-assets.githubusercontent.com"
+        | "objects.githubusercontent.com"))
+}
+
+fn https_download_url(url: &Url) -> bool {
+    url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+        && url.port().is_none()
+}
+
+pub(crate) fn update_download_redirect(attempt: reqwest::redirect::Attempt<'_>) -> reqwest::redirect::Action {
+    let url = attempt.url();
+    let same_host = attempt.previous().first().is_some_and(|source| source.host_str() == url.host_str());
+    if attempt.previous().len() < 5 && https_download_url(url) && (official_download_host(url) || same_host) {
+        attempt.follow()
+    } else {
+        attempt.stop()
+    }
+}
+
+fn client(url: &str, private: bool) -> Result<Client, String> {
     let mut builder = Client::builder()
         .user_agent("shandian-windows-update")
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(15 * 60));
+    if private {
+        builder = builder
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none());
+    } else {
         builder = builder.redirect(reqwest::redirect::Policy::custom(|attempt| {
             let url = attempt.url();
-            if attempt.previous().len() < 5
-                && url.scheme() == "https"
-                && matches!(
-                    url.host_str(),
-                    Some(
-                        "github.com"
-                            | "release-assets.githubusercontent.com"
-                            | "objects.githubusercontent.com"
-                    )
-                )
-            {
+            if attempt.previous().len() < 5 && https_download_url(url) && official_download_host(url) {
                 attempt.follow()
             } else {
                 attempt.stop()
@@ -277,6 +293,7 @@ fn client(url: &str) -> Result<Client, String> {
         {
             builder = builder.proxy(proxy);
         }
+    }
     builder.build().map_err(|_| "无法建立更新连接".into())
 }
 
@@ -351,7 +368,7 @@ fn fetch_record(raw: &str, edition: &str, cached: Option<&Release>) -> Result<Op
         return Ok(Some(release.clone()));
     }
     let url = github_asset(&tag(raw, edition), &record_name(raw, edition));
-    let response = client(&url)?
+    let response = client(&url, false)?
         .get(url)
         .timeout(Duration::from_secs(18))
         .send()
@@ -370,7 +387,7 @@ fn fetch_record(raw: &str, edition: &str, cached: Option<&Release>) -> Result<Op
 }
 
 fn fetch_from_atom(cached: Option<&Release>) -> Result<Option<Release>, String> {
-    let response = client(ATOM_FEED)?
+    let response = client(ATOM_FEED, false)?
         .get(ATOM_FEED)
         .header(reqwest::header::CACHE_CONTROL, "no-cache")
         .timeout(Duration::from_secs(18))
@@ -406,7 +423,7 @@ fn fetch_latest(cached: Option<&Release>) -> Result<Option<Release>, String> {
         return fetch_from_atom(cached)
             .map_err(|error| format!("GitHub 暂时限制更新查询。{error}，请稍后再试"));
     }
-    let request = client(FEED)?
+    let request = client(FEED, false)?
         .get(FEED)
         .header(reqwest::header::CACHE_CONTROL, "no-cache")
         .timeout(Duration::from_secs(18));
@@ -489,8 +506,9 @@ fn saved_dir() -> Result<PathBuf, String> {
     Err("当前运行的是便携版或未登记的版本，请手动下载新版".into())
 }
 
-fn availability(_local: &Path) -> Result<(), String> {
+fn availability(local: &Path) -> Result<(), String> {
     saved_dir()?;
+    let _ = local;
     Ok(())
 }
 
@@ -596,16 +614,251 @@ fn sha256(path: &Path) -> Option<String> {
     Some(format!("{:x}", hash.finalize()))
 }
 
-fn request_installer(_local: &Path, release: &Release) -> Result<Response, String> {
-    let url = github_asset(&tag(&release.version, EDITION), &release.file);
-    client(&url)?.get(url).send().map_err(|_| "无法下载更新包，请稍后重试".into())
+#[derive(Clone, Copy)]
+struct DownloadProgress {
+    at: Instant,
+    bytes: u64,
+    speed: u64,
 }
 
+impl DownloadProgress {
+    fn new(bytes: u64) -> Self {
+        Self { at: Instant::now(), bytes, speed: 0 }
+    }
+
+    fn report(&mut self, bytes: u64, total: u64, emit: &impl Fn(&str, u64, Option<u64>)) -> bool {
+        let elapsed = self.at.elapsed();
+        if elapsed < Duration::from_secs(1) {
+            return false;
+        }
+        self.speed = (bytes.saturating_sub(self.bytes) as f64 / elapsed.as_secs_f64()) as u64;
+        self.bytes = bytes;
+        self.at = Instant::now();
+        emit("downloading", download_percent(bytes, total), Some(self.speed));
+        true
+    }
+}
+
+fn download_percent(bytes: u64, total: u64) -> u64 {
+    (bytes * 100 / total).min(99)
+}
+
+const MIN_SWITCH_REMAINING: u64 = 8 << 20;
+const SLOW_DOWNLOAD_BPS: u64 = 1 << 20;
+const SLOW_DOWNLOAD_FOR: Duration = Duration::from_secs(12);
+const DOWNLOAD_IDLE: Duration = Duration::from_secs(30);
+
+fn faster_mirror(live_speed: u64, candidate_speed: u64, remaining: u64) -> bool {
+    live_speed < SLOW_DOWNLOAD_BPS
+        && remaining >= MIN_SWITCH_REMAINING
+        && crate::ghmirror::material_gain(live_speed, candidate_speed)
+}
+
+async fn public_installer_response(
+    origin: &str, request_url: String, offset: u64, total: u64,
+) -> Result<reqwest::Response, String> {
+    let url = Url::parse(&request_url).map_err(|_| "安装包下载地址无效")?;
+    let mirror = request_url != origin;
+    if !https_download_url(&url)
+        || if mirror {
+            !crate::ghmirror::split(&request_url).is_some_and(|(_, source)| source == origin)
+        } else {
+            !official_download_host(&url)
+        }
+    {
+        return Err("安装包下载地址无效".into());
+    }
+    let mut builder = reqwest::Client::builder()
+        .user_agent("shandian-windows-update")
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(15 * 60))
+        .redirect(reqwest::redirect::Policy::custom(update_download_redirect));
+    if mirror {
+        // 与下载器测速走同一条直连；公开镜像上不带代理凭据或 NAS 凭据。
+        builder = builder.no_proxy();
+    } else if let Some(proxy) = crate::proxy::url_for(origin).and_then(|u| reqwest::Proxy::all(u).ok()) {
+        builder = builder.proxy(proxy);
+    }
+    let mut request = builder.build().map_err(|_| "无法建立更新连接")?
+        .get(url).header(reqwest::header::ACCEPT_ENCODING, "identity");
+    if offset != 0 {
+        request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+    }
+    let response = tokio::time::timeout(Duration::from_secs(15), request.send()).await
+        .map_err(|_| "连接安装包下载源超时")?
+        .map_err(|_| "无法下载更新包，请稍后重试")?;
+    check_download_response(&response, offset, total)?;
+    Ok(response)
+}
+
+fn check_download_response(response: &reqwest::Response, offset: u64, total: u64) -> Result<(), String> {
+    if offset >= total {
+        return Err("安装包续传范围无效".into());
+    }
+    if offset == 0 {
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(format!("安装包下载返回 HTTP {}", response.status().as_u16()));
+        }
+    } else {
+        let expected = format!("bytes {offset}-{}/{total}", total - 1);
+        if response.status() != reqwest::StatusCode::PARTIAL_CONTENT
+            || response.headers().get(reqwest::header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok()) != Some(expected.as_str())
+        {
+            return Err("下载源不支持正确的续传范围".into());
+        }
+    }
+    if response.content_length().is_some_and(|length| length != total - offset)
+        || response.headers().get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.to_ascii_lowercase().starts_with("text/html"))
+    {
+        return Err("安装包下载响应与发布记录不一致".into());
+    }
+    Ok(())
+}
+
+async fn stream_public_installer<Open, ResponseFuture, Pick, PickFuture>(
+    origin: &str,
+    release: &Release,
+    partial: &Path,
+    emit: &impl Fn(&str, u64, Option<u64>),
+    open: &Open,
+    mut pick: Option<Pick>,
+) -> Result<bool, String>
+where
+    Open: Fn(String, u64) -> ResponseFuture,
+    ResponseFuture: std::future::Future<Output = Result<reqwest::Response, String>>,
+    Pick: FnOnce() -> PickFuture,
+    PickFuture: std::future::Future<Output = Option<(String, u64)>> + Send + 'static,
+{
+    let mut last_error = None;
+    let mut response = match open(origin.to_owned(), 0).await {
+        Ok(response) => Some(response),
+        Err(error) => { last_error = Some(error); None }
+    };
+    let mut mirror_active = false;
+    let mut mirror_used = false;
+    let mut probe: Option<tokio::task::JoinHandle<Option<(String, u64)>>> = None;
+    let mut file = fs::File::create(partial).map_err(|_| "无法写入安装包")?;
+    let mut hash = Sha256::new();
+    let mut bytes = 0;
+    let mut progress = DownloadProgress::new(0);
+    let mut last_data = Instant::now();
+    let mut slow_since = last_data;
+    loop {
+        if let Some(current) = &mut response {
+            match tokio::time::timeout(Duration::from_secs(1), current.chunk()).await {
+                Ok(Ok(Some(chunk))) if !chunk.is_empty() => {
+                    last_data = Instant::now();
+                    bytes += chunk.len() as u64;
+                    if bytes > release.bytes {
+                        return if mirror_used { Ok(false) } else { Err("安装包大小与发布记录不一致".into()) };
+                    }
+                    file.write_all(&chunk).map_err(|_| "写入安装包失败")?;
+                    hash.update(&chunk);
+                }
+                Ok(Ok(None)) if bytes == release.bytes => break,
+                Ok(Ok(None) | Err(_)) => {
+                    last_error = Some("下载安装包中断，请重试".into());
+                    response = None;
+                }
+                _ if last_data.elapsed() >= DOWNLOAD_IDLE => {
+                    last_error = Some("下载安装包超时，请重试".into());
+                    response = None;
+                }
+                _ => {}
+            }
+        }
+
+        if progress.report(bytes, release.bytes, emit) && progress.speed >= SLOW_DOWNLOAD_BPS {
+            slow_since = progress.at;
+        }
+
+        if response.is_none() && mirror_active {
+            // 镜像途中过载时，尽量用官方源从已写入的位置继续，不重建可用进度。
+            mirror_active = false;
+            response = open(origin.to_owned(), bytes).await.ok();
+            if response.is_none() {
+                return Ok(false);
+            }
+            last_data = Instant::now();
+            continue;
+        }
+
+        let remaining = release.bytes - bytes;
+        if !mirror_used && remaining >= MIN_SWITCH_REMAINING
+            && (response.is_none() || slow_since.elapsed() >= SLOW_DOWNLOAD_FOR)
+        {
+            if let Some(pick) = pick.take() {
+                probe = Some(tokio::spawn(pick()));
+            }
+        }
+
+        // 测速时官方连接继续输送数据。没有活动连接才等测速结果。
+        if probe.as_ref().is_some_and(|p| p.is_finished() || response.is_none()) {
+            let speed = if response.is_none() { 0 } else { progress.speed };
+            if let Ok(Some((url, measured))) = probe.take().unwrap().await {
+                if faster_mirror(speed, measured, remaining) {
+                    if let Ok(next) = open(url, bytes).await {
+                        response = Some(next);
+                        mirror_active = true;
+                        mirror_used = true;
+                        last_data = Instant::now();
+                        progress = DownloadProgress::new(bytes);
+                        crate::app_log::record("update", "公开安装包已切换到较快下载源");
+                    }
+                }
+            }
+        }
+        if response.is_none() {
+            return Err(last_error.unwrap_or_else(|| "无法下载更新包，请稍后重试".into()));
+        }
+    }
+
+    if let Some(probe) = probe {
+        probe.abort();
+    }
+    file.sync_all().map_err(|_| "无法保存安装包")?;
+    emit("verifying", 100, None);
+    if format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&release.sha256) {
+        Ok(true)
+    } else if mirror_used {
+        // 镜像数据不符时，绝不运行，允许干净地重试一次官方源。
+        Ok(false)
+    } else {
+        Err("安装包校验未通过，更新未开始".into())
+    }
+}
+
+fn download_installer(
+    _local: &Path, release: &Release, partial: &Path, accelerate: bool,
+    emit: &impl Fn(&str, u64, Option<u64>),
+) -> Result<(), String> {
+    let origin = github_asset(&tag(&release.version, EDITION), &release.file);
+    let chase_origin = origin.clone();
+    let size = release.bytes;
+    let open = |url, offset| public_installer_response(&origin, url, offset, size);
+    let pick = move || async move { crate::ghmirror::pick_update_mirror(&chase_origin, size).await };
+    tauri::async_runtime::block_on(async {
+        if !stream_public_installer(&origin, release, partial, emit, &open, accelerate.then_some(pick)).await? {
+            emit("downloading", 0, None);
+            let verified = stream_public_installer::<_, _, fn() -> std::future::Ready<_>, _>(
+                &origin, release, partial, emit, &open, None,
+            ).await?;
+            if !verified {
+                return Err("安装包校验未通过，更新未开始".into());
+            }
+        }
+        Ok(())
+    })
+}
 
 fn install(
     app: &tauri::AppHandle,
     local: &Path,
     release: Release,
+    accelerate: bool,
 ) -> Result<std::process::Child, String> {
     let dir = saved_dir()?;
     availability(local)?;
@@ -613,57 +866,19 @@ fn install(
     let updates = update_dir(local);
     fs::create_dir_all(&updates).map_err(|_| "无法创建更新缓存目录")?;
     let package = updates.join(&release.file);
-    let emit = |phase, percent| {
+    let emit = |phase: &str, percent: u64, bytes_per_second: Option<u64>| {
         let _ = app.emit(
             "update-progress",
-            json!({"phase": phase, "percent": percent, "version": expected}),
+            json!({"phase": phase, "percent": percent, "bytesPerSecond": bytes_per_second, "version": expected}),
         );
     };
     let matches = fs::metadata(&package).is_ok_and(|m| m.len() == release.bytes)
         && sha256(&package).is_some_and(|hash| hash.eq_ignore_ascii_case(&release.sha256));
     if !matches {
-        emit("downloading", 0);
+        emit("downloading", 0, None);
         let partial = package.with_extension("part");
         let outcome = (|| {
-            let mut response = request_installer(local, &release)?;
-            if !response.status().is_success() {
-                return Err(format!(
-                    "安装包下载返回 HTTP {}",
-                    response.status().as_u16()
-                ));
-            }
-            let mut file = fs::File::create(&partial).map_err(|_| "无法写入安装包")?;
-            let mut bytes = 0;
-            let mut percent = 0;
-            let mut hash = Sha256::new();
-            let mut buf = [0u8; 64 * 1024];
-            loop {
-                let n = response
-                    .read(&mut buf)
-                    .map_err(|_| "下载安装包中断，请重试")?;
-                if n == 0 {
-                    break;
-                }
-                bytes += n as u64;
-                if bytes > release.bytes {
-                    return Err("安装包大小与发布记录不一致".into());
-                }
-                file.write_all(&buf[..n]).map_err(|_| "写入安装包失败")?;
-                hash.update(&buf[..n]);
-                let progress = (bytes * 100 / release.bytes).min(99);
-                if percent != progress {
-                    emit("downloading", progress);
-                    percent = progress;
-                }
-            }
-            file.sync_all().map_err(|_| "无法保存安装包")?;
-            drop(file);
-            emit("verifying", 100);
-            if bytes != release.bytes
-                || !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&release.sha256)
-            {
-                return Err("安装包校验未通过，更新未开始".into());
-            }
+            download_installer(local, &release, &partial, accelerate, &emit)?;
             if package.exists() {
                 fs::remove_file(&package).map_err(|_| "旧安装包正在使用")?;
             }
@@ -675,7 +890,7 @@ fn install(
         }
         outcome?;
     }
-    emit("installing", 100);
+    emit("installing", 100, None);
     Command::new(&package)
         .arg("--in-app-update")
         .arg("--auto-dir")
@@ -694,6 +909,7 @@ pub async fn update_install(
         return Err("更新正在进行".into());
     }
     let (base, local) = (state.base.clone(), state.local.clone());
+    let accelerate = state.settings.lock().unwrap().github_mirror;
     let handle = app.clone();
     let mut version = version;
     let _ = app.emit("update-progress", json!({"phase":"checking","version":version}));
@@ -701,7 +917,7 @@ pub async fn update_install(
         let release = confirm_install_release(&app, &base, &version).await?;
         version = release.version.clone();
         let _ = app.emit("update-progress", json!({"phase":"selected","version":version}));
-        tauri::async_runtime::spawn_blocking(move || install(&handle, &local, release))
+        tauri::async_runtime::spawn_blocking(move || install(&handle, &local, release, accelerate))
             .await
             .map_err(|_| "更新未完成".to_string())?
     }.await;
@@ -806,6 +1022,144 @@ pub fn cleanup_old_backups() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn download_fixture<F>(serve: F) -> (String, std::thread::JoinHandle<()>)
+    where F: FnOnce(std::net::TcpStream) + Send + 'static {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let thread = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            stream.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
+            serve(stream);
+        });
+        (url, thread)
+    }
+
+    fn read_http_headers(stream: &mut std::net::TcpStream) -> String {
+        use std::io::BufRead;
+        let mut reader = std::io::BufReader::new(stream);
+        let mut lines = String::new();
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+            lines.push_str(&line);
+        }
+        lines.to_ascii_lowercase()
+    }
+
+    #[test]
+    fn slower_origin_keeps_its_prefix_and_continues_on_faster_mirror() {
+        let total = 9 * 1024 * 1024usize;
+        const PREFIX: &[u8] = b"official prefix";
+        let mut payload = vec![17u8; total];
+        payload[..PREFIX.len()].copy_from_slice(PREFIX);
+        let expected_digest = format!("{:x}", Sha256::digest(&payload));
+        let mirror_body = payload[PREFIX.len()..].to_vec();
+        let (origin, direct) = download_fixture(move |mut stream| {
+            assert!(!read_http_headers(&mut stream).contains("range:"));
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\n\r\n").unwrap();
+            stream.write_all(PREFIX).unwrap();
+            // Leave the response open with no new bytes, so only the sustained-low
+            // path can choose a mirror; a network failure cannot trigger this test.
+            let mut unused = [0u8; 1];
+            let _ = stream.read(&mut unused);
+        });
+        let (mirror, resumed) = download_fixture(move |mut stream| {
+            assert!(read_http_headers(&mut stream).contains(&format!("range: bytes={}-", PREFIX.len())));
+            write!(stream, "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{total}\r\n\r\n",
+                mirror_body.len(), PREFIX.len(), total - 1).unwrap();
+            stream.write_all(&mirror_body).unwrap();
+        });
+        let path = std::env::temp_dir().join(format!("shandian-update-{}-switch.part", std::process::id()));
+        let release = Release { version: "0.2.52".into(), file: "fixture.bin".into(),
+            sha256: expected_digest, bytes: total as u64 };
+        let phases = std::cell::RefCell::new(Vec::new());
+        let open = |url, offset| async move {
+            let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(22)).build().unwrap();
+            let mut request = client.get(url);
+            if offset != 0 {
+                request = request.header("Range", format!("bytes={offset}-"));
+            }
+            let response = request.send().await.map_err(|error| error.to_string())?;
+            check_download_response(&response, offset, total as u64)?;
+            Ok(response)
+        };
+        let result = tauri::async_runtime::block_on(stream_public_installer(
+            &origin, &release, &path, &|phase, percent, bps| phases.borrow_mut().push((phase.to_owned(), percent, bps)),
+            &open, Some(move || async move { Some((mirror, 4 << 20)) }),
+        ));
+        let actual = fs::read(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        direct.join().unwrap();
+        resumed.join().unwrap();
+        assert_eq!(result, Ok(true));
+        assert!(actual == payload);
+        let phases = phases.into_inner();
+        assert!(phases.iter().any(|(phase, _, speed)| phase == "downloading" && speed.is_some()));
+        assert_eq!(phases.last().map(|(phase, _, _)| phase.as_str()), Some("verifying"));
+        assert!(phases.windows(2).all(|pair| pair[0].1 <= pair[1].1));
+    }
+
+    #[test]
+    fn fast_official_download_never_runs_a_probe_and_still_checks_hash() {
+        let expected = b"good";
+        for (name, data, expect_valid) in [("valid", expected.as_slice(), true), ("invalid", b"evil".as_slice(), false)] {
+            let (origin, direct) = download_fixture(move |mut stream| {
+                assert!(!read_http_headers(&mut stream).contains("range:"));
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", data.len()).unwrap();
+                stream.write_all(data).unwrap();
+            });
+            let path = std::env::temp_dir().join(format!("shandian-update-{}-{name}.part", std::process::id()));
+            let release = Release { version: "0.2.52".into(), file: "fixture.bin".into(),
+                sha256: format!("{:x}", Sha256::digest(expected)), bytes: expected.len() as u64 };
+            let open = |url, _| async move {
+                reqwest::Client::builder().no_proxy().build().unwrap().get(url).send()
+                    .await.map_err(|error| error.to_string())
+            };
+            let result = tauri::async_runtime::block_on(stream_public_installer(
+                &origin, &release, &path, &|_, _, _| {}, &open,
+                Some(|| async { panic!("fast downloads never invoke the mirror picker") }),
+            ));
+            direct.join().unwrap();
+            let _ = fs::remove_file(&path);
+            if expect_valid {
+                assert_eq!(result, Ok(true));
+            } else {
+                assert_eq!(result, Err("安装包校验未通过，更新未开始".into()));
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_a_wrong_range_before_appending_to_existing_bytes() {
+        for (code, range, valid) in [
+            ("200 OK", "", false),
+            ("206 Partial Content", "Content-Range: bytes 1-7/8\r\n", false),
+            ("206 Partial Content", "Content-Range: bytes 4-7/9\r\n", false),
+            ("206 Partial Content", "Content-Range: bytes 4-7/8\r\n", true),
+        ] {
+            let (url, thread) = download_fixture(move |mut stream| {
+                assert!(read_http_headers(&mut stream).contains("range: bytes=4-"));
+                write!(stream, "HTTP/1.1 {code}\r\n{range}Content-Length: 4\r\n\r\nrest").unwrap();
+            });
+            let accepted = tauri::async_runtime::block_on(async {
+                let response = reqwest::Client::builder().no_proxy().build().unwrap()
+                    .get(url).header("Range", "bytes=4-").send().await.unwrap();
+                check_download_response(&response, 4, 8).is_ok()
+            });
+            thread.join().unwrap();
+            assert_eq!(accepted, valid);
+        }
+    }
+
+    #[test]
+    fn keeps_direct_if_mirror_gain_is_small_or_download_is_almost_done() {
+        assert!(!faster_mirror(2 << 20, 10 << 20, 90 << 20));
+        assert!(!faster_mirror(800 << 10, 900 << 10, 90 << 20));
+        assert!(!faster_mirror(0, 10 << 20, 2 << 20));
+        assert!(faster_mirror(800 << 10, 2 << 20, 90 << 20));
+    }
 
     #[test]
     fn update_highlights_only_cover_crossed_windows_versions() {

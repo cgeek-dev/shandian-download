@@ -282,16 +282,15 @@ fn cache() -> &'static Mutex<WinnerCache> {
 /// 挑最快的下载地址。`skip` 里的不测（换站时排除已经失败过的）；`want_size` 非 0 时大小必须一致。
 /// 返回 None 表示一个能用的都没有
 pub async fn pick(original: &str, headers: &[(String, String)], skip: &[String], want_size: u64) -> Option<String> {
-    pick_inner(original, headers, skip, want_size, None).await
+    pick_inner(original, headers, skip, want_size, None, client()?).await
 }
 
-async fn pick_inner(original: &str, headers: &[(String, String)], skip: &[String], want_size: u64, prepared: Option<&ResourceKey>) -> Option<String> {
+async fn pick_inner(original: &str, headers: &[(String, String)], skip: &[String], want_size: u64, prepared: Option<&ResourceKey>, c: reqwest::Client) -> Option<String> {
     let source = source(original)?;
     // HF 先只支持匿名公开下载，测速也不能把凭据发给第三方。
     if source == Source::HuggingFace && mirror_headers(headers).len() != headers.len() {
         return None;
     }
-    let c = client()?;
     let archive = source == Source::GitHub && is_archive(original);
     let mut cands: Vec<Option<&'static str>> = source.mirrors().iter().map(|m| Some(*m)).collect();
     cands.push(None);
@@ -400,7 +399,10 @@ pub fn prepare(url: &str, headers: &[(String, String)]) {
     }
     let headers = headers.to_vec();
     tauri::async_runtime::spawn(async move {
-        let winner = pick_inner(&key.0, &headers, &[], 0, Some(&key)).await;
+        let winner = match client() {
+            Some(c) => pick_inner(&key.0, &headers, &[], 0, Some(&key), c).await,
+            None => None,
+        };
         if let Some(entry) = cache().lock().unwrap().prepared.get_mut(&key) {
             entry.running = false;
             if winner.is_some() { entry.url = winner; }
@@ -537,8 +539,34 @@ fn slow_enough(speed: u64, duration: Duration) -> bool {
     speed < LOW_SPEED && duration >= SLOW_FOR
 }
 
-fn material_gain(current: u64, measured: u64) -> bool {
+pub(crate) fn material_gain(current: u64, measured: u64) -> bool {
     measured >= current.saturating_add(256 << 10) && measured >= current.saturating_mul(135) / 100
+}
+
+/// 更新器只传官方生成的公开安装包链接，不传鉴权头、不创建普通下载任务。
+#[cfg(not(feature = "nas"))]
+pub(crate) async fn pick_update_mirror(origin: &str, size: u64) -> Option<(String, u64)> {
+    let c = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(PROBE_TIMEOUT)
+        .user_agent(crate::settings::user_agent())
+        .redirect(reqwest::redirect::Policy::custom(crate::update::update_download_redirect))
+        .build().ok()?;
+    let url = pick_inner(origin, &[], &[origin.to_owned()], size, None, c.clone()).await?;
+    // pick 在只有一个候选时不会测速度。这里确认该站确实能传输安装包数据。
+    let speed = sample(&c, &url, &[], SAMPLE_TIME).await as u64;
+    Some((url, speed))
+}
+
+/// 内置公开组件使用与普通下载相同的测速器，不把下载任务、账号或授权头带入选站。
+pub(crate) fn public_component_backup(origin: &str, size: u64) -> Option<String> {
+    if !origin.starts_with("https://") || !is_supported_file(origin) {
+        return None;
+    }
+    let skip = [origin.to_owned()];
+    let alternate = tauri::async_runtime::block_on(pick(origin, &[], &skip, size))?;
+    split(&alternate).filter(|(_, source)| source == origin)?;
+    Some(alternate)
 }
 
 /// Called by the existing task watcher. Only one bounded benchmark runs at a
@@ -748,7 +776,7 @@ mod tests {
             "https://huggingface.co/org/model/resolve/main/config.json?token=secret",
             "https://huggingface.co/org/model/resolve/main/config.json?access_token=secret",
             "https://huggingface.co/org/model/resolve/main/config.json?X-Amz-Signature=secret",
-            "https://fixture-user@huggingface.co/org/model/resolve/main/config.json",
+            "https://user:secret@huggingface.co/org/model/resolve/main/config.json",
             "https://huggingface.co.evil.test/org/model/resolve/main/config.json",
             "https://cdn-lfs.huggingface.co/org/model/resolve/main/config.json",
             "ftp://huggingface.co/org/model/resolve/main/config.json",
@@ -806,7 +834,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("shandian-hf-test-{}", rand::random::<u64>()));
         std::fs::create_dir_all(&root).unwrap();
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let engine = std::env::var("SHANDIAN_ENGINE").expect("set SHANDIAN_ENGINE to the test Gopeed executable");
+        let engine = std::env::var("SHANDIAN_ENGINE").expect("set SHANDIAN_ENGINE to a Gopeed test binary");
         let child = std::process::Command::new(engine)
             .args(["-A", "127.0.0.1", "-P", &port.to_string(), "-T", "hf-isolated-test", "-d"])
             .arg(&root).arg("-c").arg(root.join("config.json"))

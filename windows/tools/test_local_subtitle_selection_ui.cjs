@@ -95,6 +95,43 @@ async function check() {
     ok(row("job:e2").querySelector(".main-val").textContent === "等待中", "a proofread waiter is not presented as actively generating");
     ok(!row("job:e2").querySelector(".bar").classList.contains("indet"), "waiting does not roll the progress bar");
     ok(row("group:Clips").querySelector(".main-val").textContent === "排队中", "a group with no active worker is shown waiting");
+    const memoryReasons = ["可用内存不足，等待转写…", "可用物理内存不足，等待转写…", "系统提交额度接近上限，等待转写…"];
+    const detail = key => row(key).querySelector(".subtitle-task-detail");
+    function assertFits(el, text) {
+      const style = getComputedStyle(el), box = el.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const lines = [...range.getClientRects()];
+      ok(el.textContent.includes(text) && style.whiteSpace === "normal"
+        && lines.length > 0 && lines.every(line => line.left >= box.left - 1 && line.right <= box.right + 1
+          && line.top >= box.top - 1 && line.bottom <= box.bottom + 1),
+      text + " must be readable inside the card without hovering");
+    }
+    for (const message of memoryReasons) {
+      tasks.e2.detail = message;
+      updateLocalSubtitleProgress("e2",message);
+      ok(row("job:e2").querySelector(".main-val").textContent === "等待中"
+        && !row("job:e2").querySelector(".bar").classList.contains("indet"), "memory waits remain out of the active state");
+      assertFits(detail("job:e2"),message);
+      assertFits(detail("group:Clips"),message);
+    }
+    tasks.e2.detail = "正在本地语音转写 6%";
+    renderLocalSubtitleTasks();
+    for (const key of ["job:e2","group:Clips"]) {
+      const line = detail(key);
+      same(line.textContent,"本地语音转写 6%","no duplicate prefix after a full render");
+      assertFits(line,"本地语音转写 6%");
+      line.closest(".task-right").style.cssText = "width:92px;flex-basis:92px";
+    }
+    tasks.e2.detail = "正在本地语音转写 96%";
+    updateLocalSubtitleProgress("e2",tasks.e2.detail);
+    for (const key of ["job:e2","group:Clips"]) {
+      const line = detail(key);
+      assertFits(line,"本地语音转写 96%");
+      same(line.textContent,"本地语音转写 96%","full percentage survives a narrow status column");
+      line.closest(".task-right").style.removeProperty("width");
+      line.closest(".task-right").style.removeProperty("flex-basis");
+    }
     tasks.e2.detail = "正在校对原文 25/100 条";
     updateLocalSubtitleProgress("e2",tasks.e2.detail);
     ok(row("job:e2").querySelector(".main-val").textContent === "正在生成", "taking the model slot resumes generating status");

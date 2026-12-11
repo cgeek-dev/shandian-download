@@ -173,8 +173,13 @@
     const percent = Math.round(Math.min(100, Math.max(0, Number(payload.percent) || 0)));
     $("update-meter").value = payload.phase === "verifying" || payload.phase === "installing" ? 100 : percent;
     $("update-meter").hidden = false;
-    $("name").textContent = payload.phase === "installing" ? "正在安装更新…" :
-      payload.phase === "verifying" ? "正在校验安装包…" : "正在下载 " + percent + "%";
+    const bps = payload.bytesPerSecond;
+    const rate = !Number.isFinite(bps) ? "" : bps >= 1048576
+      ? " · " + (bps / 1048576).toFixed(1) + " MB/s"
+      : " · " + Math.floor(bps / 1024) + " KB/s";
+    const text = payload.phase === "installing" ? "正在安装更新…" :
+      payload.phase === "verifying" ? "正在校验安装包…" : "下载 " + percent + "%" + rate;
+    $("name").textContent = $("name").title = text;
   });
   $("folder").addEventListener("click", () => { invoke("done_action", { action: "folder" }).catch(() => {}); });
   $("close").addEventListener("click", close);

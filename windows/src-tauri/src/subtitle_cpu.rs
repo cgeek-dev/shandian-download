@@ -4,6 +4,7 @@ use std::time::Duration;
 
 const MAX_WHISPER_WORKERS: usize = 8;
 const GIB: u64 = 1024 * 1024 * 1024;
+const COMMIT_RESERVE: u64 = 2 * GIB;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Plan {
@@ -44,21 +45,45 @@ pub(crate) fn plan() -> Plan {
     })
 }
 
-fn memory_workers(total: u64, available_ram: u64, available_commit: u64) -> usize {
-    // Reserve RAM for Windows and other apps. Charge each admitted native
-    // job for its model or media buffers even before its child starts.
-    let reserve = (total / 8).clamp(2 * GIB, 8 * GIB);
-    (available_ram.min(available_commit).saturating_sub(reserve) / GIB)
-        .min(MAX_WHISPER_WORKERS as u64) as usize
+#[derive(Debug, Clone, Copy)]
+struct MemorySlots {
+    ram: usize,
+    commit: usize,
 }
 
-fn current_memory_workers() -> usize {
+impl MemorySlots {
+    fn from_sample(total: u64, available_ram: u64, available_commit: u64) -> Self {
+        // Keep the original physical-memory headroom for Windows and foreground
+        // apps. Commit is a separate ceiling: do not deduct that same RAM
+        // reservation from it. Keep its own cushion above the estimated job cost.
+        let ram_reserve = (total / 8).clamp(2 * GIB, 8 * GIB);
+        let slots = |available: u64, reserve| {
+            (available.saturating_sub(reserve) / GIB).min(MAX_WHISPER_WORKERS as u64) as usize
+        };
+        Self { ram: slots(available_ram, ram_reserve), commit: slots(available_commit, COMMIT_RESERVE) }
+    }
+
+    fn shortage(self, required: usize) -> Option<WaitReason> {
+        if self.ram < required && self.ram <= self.commit {
+            Some(WaitReason::Ram)
+        } else if self.commit < required {
+            Some(WaitReason::Commit)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(test)]
+    fn balanced(slots: usize) -> Self { Self { ram: slots, commit: slots } }
+}
+
+fn current_memory_slots() -> MemorySlots {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut state = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     // If Windows cannot provide a sample, avoid launching a batch blind.
-    if unsafe { GlobalMemoryStatusEx(&mut state) } == 0 { return 1; }
+    if unsafe { GlobalMemoryStatusEx(&mut state) } == 0 { return MemorySlots { ram: 1, commit: 1 }; }
     // ullAvailPageFile is a conservative lower bound on available system commit.
-    memory_workers(state.ullTotalPhys, state.ullAvailPhys, state.ullAvailPageFile)
+    MemorySlots::from_sample(state.ullTotalPhys, state.ullAvailPhys, state.ullAvailPageFile)
 }
 
 fn physical_cores() -> Option<usize> {
@@ -92,25 +117,26 @@ fn physical_cores() -> Option<usize> {
 struct Slots {
     state: Mutex<State>,
     changed: Condvar,
-    memory_limit: fn() -> usize,
+    memory_limit: fn() -> MemorySlots,
 }
 
 struct State {
     native: usize,
+    heavy_whisper: bool,
     local_ai: bool,
     ai_waiting: usize,
 }
 
 #[derive(Clone, Copy)]
-enum Work { Native(usize), LocalAi }
+enum Work { Native(usize), HeavyWhisper, LocalAi }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WaitReason { Busy, Memory }
+pub(crate) enum WaitReason { Busy, Ram, Commit }
 
 impl Slots {
-    const fn new(memory_limit: fn() -> usize) -> Self {
+    const fn new(memory_limit: fn() -> MemorySlots) -> Self {
         Self {
-            state: Mutex::new(State { native: 0, local_ai: false, ai_waiting: 0 }),
+            state: Mutex::new(State { native: 0, heavy_whisper: false, local_ai: false, ai_waiting: 0 }),
             changed: Condvar::new(),
             memory_limit,
         }
@@ -126,11 +152,18 @@ impl Slots {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         if matches!(work, Work::LocalAi) { state.ai_waiting += 1; }
         let occupied = |s: &State| match work {
-            Work::Native(max) => s.local_ai || s.ai_waiting != 0 || s.native >= max,
+            Work::Native(max) => s.local_ai || s.ai_waiting != 0 || s.heavy_whisper || s.native >= max,
+            Work::HeavyWhisper => s.local_ai || s.ai_waiting != 0 || s.native != 0,
             Work::LocalAi => s.local_ai || s.native != 0,
         };
-        let under_memory_pressure = |s: &State| {
-            matches!(work, Work::Native(_)) && s.native >= (self.memory_limit)()
+        let memory_shortage = |s: &State| {
+            // Claim capacity before the child starts and becomes visible to Windows.
+            let required = match work {
+                Work::Native(_) => s.native + 1,
+                Work::HeavyWhisper => 2,
+                Work::LocalAi => return None,
+            };
+            (self.memory_limit)().shortage(required)
         };
         let mut last_reason = None;
         loop {
@@ -150,8 +183,8 @@ impl Slots {
             }
             let reason = if occupied(&state) {
                 WaitReason::Busy
-            } else if under_memory_pressure(&state) {
-                WaitReason::Memory
+            } else if let Some(reason) = memory_shortage(&state) {
+                reason
             } else {
                 break;
             };
@@ -168,12 +201,13 @@ impl Slots {
                     .unwrap_or_else(|error| error.into_inner()).0,
                 WaitReason::Busy => self.changed.wait(state).unwrap_or_else(|error| error.into_inner()),
                 // A foreground app may free RAM without any of our workers finishing.
-                WaitReason::Memory => self.changed.wait_timeout(state, Duration::from_secs(2))
+                WaitReason::Ram | WaitReason::Commit => self.changed.wait_timeout(state, Duration::from_secs(2))
                     .unwrap_or_else(|error| error.into_inner()).0,
             };
         }
         match work {
             Work::Native(_) => state.native += 1,
+            Work::HeavyWhisper => { state.native += 1; state.heavy_whisper = true; }
             Work::LocalAi => { state.ai_waiting -= 1; state.local_ai = true; }
         }
         Some(Permit { slots: self, work })
@@ -187,13 +221,14 @@ impl Drop for Permit<'_> {
         let mut state = self.slots.state.lock().unwrap_or_else(|error| error.into_inner());
         match self.work {
             Work::Native(_) => state.native -= 1,
+            Work::HeavyWhisper => { state.native -= 1; state.heavy_whisper = false; }
             Work::LocalAi => state.local_ai = false,
         }
         self.slots.changed.notify_all();
     }
 }
 
-static SLOTS: Slots = Slots::new(current_memory_workers);
+static SLOTS: Slots = Slots::new(current_memory_slots);
 
 pub(crate) fn transcription(waiting: impl FnMut(WaitReason)) -> Permit<'static> {
     SLOTS.take(Work::Native(plan().workers), waiting)
@@ -203,6 +238,15 @@ pub(crate) fn native_while(
     active: &dyn Fn() -> bool, waiting: impl FnMut(WaitReason),
 ) -> Option<Permit<'static>> {
     SLOTS.take_while(Work::Native(plan().workers), Some(active), waiting)
+}
+
+// Larger Whisper models need more resident RAM and run singly alongside
+// the user's foreground work. Base keeps the existing dynamic concurrency.
+pub(crate) fn whisper_while(
+    heavy: bool, active: Option<&dyn Fn() -> bool>, waiting: impl FnMut(WaitReason),
+) -> Option<Permit<'static>> {
+    let work = if heavy { Work::HeavyWhisper } else { Work::Native(plan().workers) };
+    SLOTS.take_while(work, active, waiting)
 }
 
 pub(crate) fn local_ai_while(active: &dyn Fn() -> bool, waiting: impl FnOnce()) -> Option<Permit<'static>> {
@@ -227,21 +271,58 @@ mod tests {
             assert!((1..=actual.threads).contains(&actual.encoding_threads()));
         }
         let live = plan();
-        println!("host: {:?} physical cores; hardware offers {} x {}; current memory slots: {}",
-            physical_cores(), live.workers, live.threads, current_memory_workers());
+        println!("host: {:?} physical cores; hardware offers {} x {}; current memory slots: {:?}",
+            physical_cores(), live.workers, live.threads, current_memory_slots());
+    }
+
+    #[test]
+    fn separate_ram_and_commit_budgets_admit_turbo_on_the_reported_host() {
+        // 64 GB PC: 35.9 GiB available RAM, 72.9 of 80.3 GiB committed.
+        let slots = Slots::new(|| MemorySlots::from_sample(64 * GIB, 359 * GIB / 10, 74 * GIB / 10));
+        let _turbo = slots.take(Work::HeavyWhisper, |reason| panic!("Turbo should start: {reason:?}"));
+    }
+
+    #[test]
+    fn recommendations_preserve_headroom_and_reduce_parallelism() {
+        let ram = MemorySlots::from_sample(64 * GIB, 8 * GIB, 20 * GIB);
+        assert_eq!(ram.shortage(1), Some(WaitReason::Ram));
+        let ram = MemorySlots::from_sample(8 * GIB, 3 * GIB, 12 * GIB);
+        assert_eq!(ram.shortage(1), None);
+        assert_eq!(ram.shortage(2), Some(WaitReason::Ram));
+        let commit = MemorySlots::from_sample(64 * GIB, 36 * GIB, 4 * GIB - 1);
+        assert_eq!(commit.shortage(1), None);
+        assert_eq!(commit.shortage(2), Some(WaitReason::Commit));
+        let commit = MemorySlots::from_sample(64 * GIB, 36 * GIB, 3 * GIB - 1);
+        assert_eq!(commit.shortage(1), Some(WaitReason::Commit));
+        let roomy = MemorySlots::from_sample(128 * GIB, 90 * GIB, 120 * GIB);
+        assert_eq!((roomy.ram, roomy.commit), (MAX_WHISPER_WORKERS, MAX_WHISPER_WORKERS));
+    }
+
+    #[test]
+    fn heavy_whisper_requires_extra_memory_and_runs_alone() {
+        let limited = Slots::new(|| MemorySlots::balanced(1));
+        let stop = std::cell::Cell::new(false);
+        assert!(limited.take_while(Work::HeavyWhisper, Some(&|| !stop.get()), |reason| {
+            assert_eq!(reason, WaitReason::Ram);
+            stop.set(true);
+        }).is_none());
+
+        let roomy = Slots::new(|| MemorySlots::balanced(8));
+        let heavy = roomy.take(Work::HeavyWhisper, |_| panic!("should admit a single model"));
+        stop.set(false);
+        assert!(roomy.take_while(Work::Native(8), Some(&|| !stop.get()), |reason| {
+            assert_eq!(reason, WaitReason::Busy);
+            stop.set(true);
+        }).is_none());
+        drop(heavy);
+        let _base = roomy.take(Work::Native(8), |_| panic!("base should now fit"));
     }
 
     #[test]
     fn memory_pressure_can_pause_every_new_job_and_recovers_without_a_worker_exit() {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-        assert_eq!(memory_workers(8 * GIB, 2 * GIB, 12 * GIB), 0);
-        assert_eq!(memory_workers(8 * GIB, 3 * GIB, 12 * GIB), 1);
-        assert_eq!(memory_workers(32 * GIB, 20 * GIB, 4 * GIB), 0);
-        assert_eq!(memory_workers(32 * GIB, 9 * GIB, 12 * GIB), 5);
-        assert_eq!(memory_workers(128 * GIB, 90 * GIB, 120 * GIB), MAX_WHISPER_WORKERS);
-
         static LIMIT: AtomicUsize = AtomicUsize::new(0);
-        let slots = Slots::new(|| LIMIT.load(SeqCst));
+        let slots = Slots::new(|| MemorySlots { ram: MAX_WHISPER_WORKERS, commit: LIMIT.load(SeqCst) });
         let (reason_tx, reason_rx) = mpsc::channel();
         let (opened_tx, opened_rx) = mpsc::channel();
         std::thread::scope(|scope| {
@@ -252,7 +333,7 @@ mod tests {
             let reason = reason_rx.recv_timeout(Duration::from_secs(2));
             let blocked = matches!(opened_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
             LIMIT.store(1, SeqCst);
-            assert_eq!(reason.unwrap(), WaitReason::Memory);
+            assert_eq!(reason.unwrap(), WaitReason::Commit);
             assert!(blocked);
             assert!(opened_rx.recv_timeout(Duration::from_secs(4)).is_ok());
         });
@@ -261,7 +342,7 @@ mod tests {
     #[test]
     fn one_memory_slot_is_reserved_before_the_child_is_visible_to_windows() {
         // Windows reports the same CPU/RAM sample to both starts.
-        let slots = Slots::new(|| memory_workers(16 * GIB, 3 * GIB, 8 * GIB));
+        let slots = Slots::new(|| MemorySlots::from_sample(16 * GIB, 3 * GIB, 8 * GIB));
         let starting = slots.take(Work::Native(6), |_| panic!("first start should have a slot"));
         let (waiting_tx, waiting_rx) = mpsc::channel();
         let (opened_tx, opened_rx) = mpsc::channel();
@@ -274,7 +355,7 @@ mod tests {
             let blocked = matches!(opened_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
             // Simulate the first child failing to start: its claimed slot is released.
             drop(starting);
-            assert_eq!(reason.unwrap(), WaitReason::Memory);
+            assert_eq!(reason.unwrap(), WaitReason::Ram);
             assert!(blocked);
             assert!(opened_rx.recv_timeout(Duration::from_secs(2)).is_ok());
         });
@@ -283,7 +364,7 @@ mod tests {
     #[test]
     fn queued_native_job_can_cancel_without_taking_a_slot() {
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-        let slots = Slots::new(|| MAX_WHISPER_WORKERS);
+        let slots = Slots::new(|| MemorySlots::balanced(MAX_WHISPER_WORKERS));
         let model = slots.take(Work::LocalAi, |_| {});
         let active = AtomicBool::new(true);
         let (waiting_tx, waiting_rx) = mpsc::channel();
@@ -306,7 +387,7 @@ mod tests {
     #[test]
     fn cancelling_a_queued_model_releases_its_priority_over_other_jobs() {
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-        let slots = Slots::new(|| MAX_WHISPER_WORKERS);
+        let slots = Slots::new(|| MemorySlots::balanced(MAX_WHISPER_WORKERS));
         let whisper = slots.take(Work::Native(2), |_| {});
         let active = AtomicBool::new(true);
         let (waiting_tx, waiting_rx) = mpsc::channel();
@@ -324,7 +405,7 @@ mod tests {
 
     #[test]
     fn multiple_transcribes_but_model_waits_without_starvation() {
-        let slots = Slots::new(|| MAX_WHISPER_WORKERS);
+        let slots = Slots::new(|| MemorySlots::balanced(MAX_WHISPER_WORKERS));
         let a = slots.take(Work::Native(2), |_| panic!("first Whisper must enter"));
         let b = slots.take(Work::Native(2), |_| panic!("second Whisper must enter"));
         let (waiting_tx, waiting_rx) = mpsc::channel();

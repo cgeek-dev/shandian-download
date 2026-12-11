@@ -158,6 +158,53 @@ fn effective_model<'a>(service: &Provider, account: &'a Account) -> &'a str {
     if model.is_empty() { service.suggested } else { model }
 }
 
+#[derive(Debug)]
+enum SubtitleApiError {
+    Transport(&'static str),
+    InvalidRequest,
+    Http(u16),
+    InvalidResponse,
+    NoText,
+}
+
+impl SubtitleApiError {
+    fn send(error: reqwest::Error) -> Self {
+        if error.is_builder() {
+            return Self::InvalidRequest;
+        }
+        let message = if error.is_timeout() {
+            "AI 字幕服务响应超时"
+        } else if error.is_connect() {
+            use std::error::Error;
+            let mut source = error.source();
+            let refused = loop {
+                let Some(cause) = source else { break false };
+                if cause.downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionRefused) {
+                    break true;
+                }
+                source = cause.source();
+            };
+            if refused { "AI 字幕服务端口拒绝连接" } else { "无法建立与 AI 字幕服务的连接" }
+        } else {
+            "AI 字幕服务连接中断，未返回 HTTP 响应"
+        };
+        Self::Transport(message)
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Self::Transport(message) => (*message).into(),
+            Self::InvalidRequest => "请求格式无效，请检查服务地址和 API Key".into(),
+            Self::Http(401 | 403) => "AI 字幕服务拒绝授权，请检查 API Key 或模型权限".into(),
+            Self::Http(429) => "AI 字幕服务限流或额度不足，请稍后重试".into(),
+            Self::Http(code) => format!("AI 字幕服务返回 HTTP {code}，请检查地址和模型"),
+            Self::InvalidResponse => "AI 字幕服务返回了无法解析的内容".into(),
+            Self::NoText => "AI 字幕服务没有返回文本".into(),
+        }
+    }
+}
+
 impl ApiModel {
     fn from_account(provider: &Provider, account: &Account) -> Result<Self, String> {
         let base = provider_endpoint(provider, &account.endpoint)?;
@@ -189,16 +236,18 @@ impl ApiModel {
         }
     }
 
-    fn read(&self, request: RequestBuilder) -> Result<Value, String> {
-        let response: Response = self.authorize(request).send().map_err(|_| "无法连接 AI 字幕服务")?;
+    fn read(&self, request: RequestBuilder) -> Result<Value, SubtitleApiError> {
+        let response: Response = self.authorize(request).send().map_err(SubtitleApiError::send)?;
         if !response.status().is_success() {
-            return Err(match response.status().as_u16() {
-                401 | 403 => "AI 字幕服务拒绝授权，请检查 API Key 或模型权限".into(),
-                429 => "AI 字幕服务限流或额度不足，请稍后重试".into(),
-                code => format!("AI 字幕服务返回 HTTP {code}，请检查地址和模型"),
-            });
+            return Err(SubtitleApiError::Http(response.status().as_u16()));
         }
-        response.json().map_err(|_| "AI 字幕服务返回了无法解析的内容".into())
+        response.json().map_err(|error| {
+            if error.is_timeout() || error.is_body() {
+                SubtitleApiError::Transport("AI 字幕服务响应超时或在返回时中断")
+            } else {
+                SubtitleApiError::InvalidResponse
+            }
+        })
     }
 
     pub fn client(&self, timeout: u64) -> Result<Client, String> {
@@ -229,6 +278,15 @@ impl ApiModel {
             body["response_format"] = json!({"type":"json_object"});
         }
         if deepseek_json { body["max_tokens"] = json!(4096); }
+
+        // Qwen3.5 thinks by default. When its GGUF is served by llama.cpp, the
+        // template flag also applies to the short connection test.
+        if self.llamacpp {
+            let name = self.model.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+            if name == "qwen3.5" || name.starts_with("qwen3.5-") || name.starts_with("qwen3.5:") {
+                body["chat_template_kwargs"] = json!({"enable_thinking":false});
+            }
+        }
 
         // Only send options documented for this service and model. Compatible endpoints may reject them.
         let disabled = || json!({"type":"disabled"});
@@ -267,12 +325,16 @@ impl ApiModel {
     }
 
     pub fn generate(&self, client: &Client, prompt: &str, structured: bool) -> Result<String, String> {
+        self.request_generation(client, prompt, structured).map_err(|error| error.message())
+    }
+
+    fn request_generation(&self, client: &Client, prompt: &str, structured: bool) -> Result<String, SubtitleApiError> {
         let body = self.generation_body(prompt, structured);
         if self.anthropic {
             let reply = self.read(client.post(self.url("/messages")).json(&body))?;
             return reply["content"].as_array().into_iter().flatten()
                 .find_map(|block| block["text"].as_str()).map(str::to_owned)
-                .ok_or("AI 字幕服务没有返回文本".into());
+                .ok_or(SubtitleApiError::NoText);
         }
         let reply = self.read(client.post(self.url("/chat/completions")).json(&body))?;
         let choice = &reply["choices"][0];
@@ -282,7 +344,7 @@ impl ApiModel {
             // Let the existing structured callers handle it as malformed content, not a transport failure.
             return Ok(String::new());
         }
-        content.map(str::to_owned).ok_or("AI 字幕服务没有返回文本".into())
+        content.map(str::to_owned).ok_or(SubtitleApiError::NoText)
     }
 }
 
@@ -340,7 +402,8 @@ fn connection(local: &Path, preferred: &str, force: bool) -> (Value, Option<Mode
                     Some((_, _, result)) => result.clone(),
                     None => {
                         let result: Result<String, String> = (|| {
-                            if api.llamacpp && api.model.is_empty() {
+                            let looked_up_model = api.llamacpp && api.model.is_empty();
+                            if looked_up_model {
                                 let models = api_models(&api)?;
                                 api.model = match models.as_slice() {
                                     [only] => only.clone(),
@@ -348,7 +411,7 @@ fn connection(local: &Path, preferred: &str, force: bool) -> (Value, Option<Mode
                                     _ => return Err("llama.cpp 有多个模型，请选择一个文本模型".into()),
                                 };
                             }
-                            check_api_connection(&api)?;
+                            check_api_connection(&api, force, looked_up_model)?;
                             Ok(api.model.clone())
                         })();
                         *cache = Some((fingerprint.clone(), Instant::now(), result.clone()));
@@ -390,9 +453,28 @@ fn connection(local: &Path, preferred: &str, force: bool) -> (Value, Option<Mode
     (status, model)
 }
 
-fn check_api_connection(api: &ApiModel) -> Result<(), String> {
+fn check_api_connection(api: &ApiModel, manual_test: bool, looked_up_model: bool) -> Result<(), String> {
     let client = api.client(if api.llamacpp { 45 } else { 12 })?;
-    let reply = api.generate(&client, "请只回复两个字：你好。", false)?;
+    let reply = match api.request_generation(&client, "请只回复两个字：你好。", false) {
+        Ok(reply) => reply,
+        Err(error) if api.llamacpp && manual_test => {
+            let message = error.message();
+            if matches!(error, SubtitleApiError::Transport(_) | SubtitleApiError::Http(400 | 404 | 422)) {
+                // Look up the catalog once, not another inference. Auto-select already did this.
+                if looked_up_model {
+                    return Err(format!("模型列表可读，但生成测试失败：{message}"));
+                }
+                return Err(match api_models_with_timeout(api, 5) {
+                    Ok(models) if models.iter().any(|model| model == &api.model) =>
+                        format!("模型列表可读，但生成测试失败：{message}"),
+                    Ok(_) => format!("模型列表可读，但当前模型不在列表中。请刷新模型后重选。生成测试：{message}"),
+                    Err(catalog_error) => format!("生成测试失败：{message}；模型列表也读取失败：{catalog_error}"),
+                });
+            }
+            return Err(format!("生成测试失败：{message}"));
+        }
+        Err(error) => return Err(error.message()),
+    };
     if reply.trim().is_empty() {
         return Err("模型返回了空文本，请换一个文本模型。".into());
     }
@@ -491,8 +573,16 @@ fn read_key(account: &Account) -> Result<Option<String>, String> {
 }
 
 fn api_models(api: &ApiModel) -> Result<Vec<String>, String> {
-    let conn = api.client(15)?;
-    let list = api.read(conn.get(api.url("/models")))?;
+    api_models_with_timeout(api, 15)
+}
+
+fn api_models_with_timeout(api: &ApiModel, timeout: u64) -> Result<Vec<String>, String> {
+    let conn = api.client(timeout)?;
+    let list = api.read(conn.get(api.url("/models")))
+        .map_err(|error| format!("读取模型列表失败：{}", error.message()))?;
+    if api.llamacpp && !list["data"].is_array() {
+        return Err("模型列表格式无效，请检查 llama.cpp 的 API 地址".into());
+    }
     let mut models: Vec<_> = list["data"].as_array().into_iter().flatten().filter_map(|item| {
         let id = item["id"].as_str()?;
         let name = id.to_ascii_lowercase();
@@ -630,7 +720,62 @@ mod tests {
 
 
     #[test]
+    fn llama_manual_test_diagnoses_generation_separately_from_model_catalog() {
+        const ID: &str = "D:/Demo Models/model.gguf";
+        // (POST response, catalog response, catalog IDs, already checked, expected diagnosis).
+        // None makes the loopback server close the socket without an HTTP response.
+        for (post, catalog, ids, known, expected) in [
+            (None, Some(200), vec![ID], false, "模型列表可读，但生成测试失败"),
+            (Some(404), Some(200), vec!["other.gguf"], false, "当前模型不在列表中"),
+            (None, None, vec![], false, "模型列表也读取失败"),
+            (None, None, vec![], true, "模型列表可读，但生成测试失败"),
+            (Some(503), None, vec![], false, "HTTP 503"),
+        ] {
+            let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let endpoint = format!("http://{}", server.local_addr().unwrap());
+            let worker = thread::spawn(move || {
+                let mut steps = vec![("POST /v1/chat/completions ", post)];
+                if !known && post != Some(503) {
+                    steps.push(("GET /v1/models ", catalog));
+                }
+                for (route, answer) in steps {
+                    let (socket, _) = server.accept().unwrap();
+                    socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    let mut stream = BufReader::new(socket);
+                    let mut headers = String::new();
+                    loop {
+                        let mut line = String::new();
+                        assert!(stream.read_line(&mut line).unwrap() > 0);
+                        if line == "\r\n" { break; }
+                        headers.push_str(&line);
+                    }
+                    assert!(headers.starts_with(route));
+                    if route.starts_with("POST") {
+                        let lower = headers.to_ascii_lowercase();
+                        let length = lower.lines().find_map(|line| line.strip_prefix("content-length:"))
+                            .unwrap().trim().parse().unwrap();
+                        let mut body = vec![0; length];
+                        stream.read_exact(&mut body).unwrap();
+                        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["model"], ID);
+                    }
+                    if let Some(status) = answer {
+                        let body = json!({"data":ids.iter().map(|id| json!({"id":id})).collect::<Vec<_>>()}).to_string();
+                        write!(stream.get_mut(), "HTTP/1.1 {status} Result\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                    }
+                }
+            });
+            let service = provider("llamacpp").unwrap();
+            let base = provider_endpoint(service, &endpoint).unwrap();
+            let api = ApiModel::with_key(service, base, ID.into(), None).unwrap();
+            let result = check_api_connection(&api, true, known).unwrap_err();
+            assert!(result.contains(expected), "{result}");
+            worker.join().unwrap();
+        }
+    }
+
+    #[test]
     fn llama_server_lists_a_model_and_returns_structured_subtitles_without_a_key() {
+        const MODEL_ID: &str = r"C:\Fixtures\Qwen3.5-4B-Q4_K_M.gguf";
         let service = provider("llamacpp").unwrap();
         assert_eq!(provider_endpoint(service, "").unwrap().as_str(), "http://127.0.0.1:8080/v1");
         assert!(provider_endpoint(service, "https://example.test/v1").is_err());
@@ -654,14 +799,15 @@ mod tests {
                 let lower = headers.to_ascii_lowercase();
                 assert!(!lower.contains("authorization:"));
                 let body = if route.starts_with("GET") {
-                    json!({"data":[{"id":"fixture-gguf"},{"id":"audio-only","architecture":{"output_modalities":["audio"]}}]})
+                    json!({"data":[{"id":MODEL_ID},{"id":"audio-only","architecture":{"output_modalities":["audio"]}}]})
                 } else {
                     let length = lower.lines().find_map(|line| line.strip_prefix("content-length:"))
                         .unwrap().trim().parse().unwrap();
                     let mut payload = vec![0; length];
                     stream.read_exact(&mut payload).unwrap();
                     let payload: Value = serde_json::from_slice(&payload).unwrap();
-                    assert_eq!(payload["model"], "fixture-gguf");
+                    assert_eq!(payload["model"], MODEL_ID);
+                    assert_eq!(payload["chat_template_kwargs"], json!({"enable_thinking":false}));
                     if payload["messages"][0]["content"] == "请翻译 Hello" {
                         assert_eq!(payload["response_format"]["type"], "json_object");
                         json!({"choices":[{"message":{"content":"{\"lines\":[{\"i\":0,\"zh\":\"你好\"}]}"}}]})
@@ -681,7 +827,7 @@ mod tests {
         ]) };
         std::fs::write(config_path(&dir), serde_json::to_vec(&saved).unwrap()).unwrap();
         let (status, model) = connection(&dir, "", true);
-        assert_eq!(status["model"], "fixture-gguf");
+        assert_eq!(status["model"], MODEL_ID);
         assert_eq!(status["available"], true);
         assert_eq!(status["local"], true);
         assert!(model.as_ref().is_some_and(|model| !model.is_remote()));
@@ -945,6 +1091,35 @@ mod tests {
         assert_eq!(api.generation_body("test", true), json!({
             "model":"deepseek-flash","messages":[{"role":"user","content":"test"}],"stream":false
         }));
+    }
+
+    #[test]
+    fn llama_qwen35_thinking_control_does_not_affect_other_models_or_services() {
+        for (id, model, expected) in [
+            ("llamacpp", "Qwen/Qwen3.5-4B", true),
+            ("llamacpp", "QwEn3.5:4b", true),
+            ("llamacpp", "Qwen3.5", true),
+            ("llamacpp", "Qwen3.5-4B/Llama-3.2.gguf", false),
+            ("llamacpp", "Qwen3-4B-Instruct.gguf", false),
+            ("llamacpp", "Qwen3.50-4B.gguf", false),
+            ("custom", "Qwen3.5-4B", false),
+        ] {
+            let service = provider(id).unwrap();
+            let endpoint = if id == "llamacpp" { "http://127.0.0.1:8089/v1" } else { "https://example.test/v1" };
+            let base = provider_endpoint(service, endpoint).unwrap();
+            let api = ApiModel::with_key(service, base, model.into(), None).unwrap();
+            for structured in [false, true] {
+                let body = api.generation_body("test", structured);
+                assert_eq!(body["model"], model);
+                assert_eq!(
+                    body.get("chat_template_kwargs"),
+                    expected.then(|| json!({"enable_thinking":false})).as_ref(),
+                    "{id}/{model}",
+                );
+                assert_eq!(body["response_format"]["type"].as_str(),
+                    (id == "llamacpp" && structured).then_some("json_object"));
+            }
+        }
     }
 
     #[test]

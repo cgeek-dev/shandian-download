@@ -1128,6 +1128,12 @@ body.dialog-window #nd-text { flex: 1; min-height: 120px; }
 #pane-local-subtitle .task-right .sub-val {
   max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
+/* Task phases, progress and waiting reasons must be readable without a tooltip. */
+#pane-local-subtitle .task-right .subtitle-task-detail {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
 #pane-local-subtitle .task-right .main-val:not([data-mode="spin"]) { display: block; }
 #pane-local-subtitle .task-right .subtitle-proofread-link {
   padding: 0; border: 0; background: none; cursor: pointer;
@@ -1438,7 +1444,29 @@ input[type="password"]::-ms-clear {
 
 
 #whisper-progress { margin-top: 5px; }
-
+.whisper-model-panel { padding: 0 0 10px; }
+.whisper-model-grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); }
+.whisper-model-card {
+  display: grid; align-content: space-between; gap: 6px; min-width: 0; height: auto; min-height: 72px;
+  padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--field); color: var(--text); font: inherit; text-align: left;
+  cursor: pointer; transition: border-color .12s, background-color .12s;
+}
+.whisper-model-card:hover:not(:disabled) { background: var(--hover); }
+.whisper-model-card[aria-pressed="true"] { border-color: var(--tint-hi); background: color-mix(in srgb, var(--tint-hi) 9%, var(--field)); }
+.whisper-model-card:focus-visible { outline: 2px solid var(--tint-hi); outline-offset: 2px; }
+.whisper-model-card:disabled { cursor: default; }
+.whisper-model-title, .whisper-model-detail { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.whisper-model-title strong { font-weight: 650; }
+.whisper-model-title small, .whisper-model-detail { font-size: 11px; color: var(--sub); }
+.whisper-model-detail > :last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.whisper-model-mark { font-size: 11px; min-height: 15px; color: var(--sub); }
+.whisper-model-mark[data-active="true"] { color: var(--ok); }
+.whisper-model-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin-top: 8px; }
+.whisper-model-footer .set-path { flex: 1 1 200px; white-space: normal; overflow: visible; }
+.whisper-model-actions { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.whisper-model-actions .link { white-space: nowrap; }
+.whisper-model-actions .primary { justify-content: center; }
 .set-path {
   flex: 1;
   min-width: 0;
@@ -1483,14 +1511,17 @@ input[type="password"]::-ms-clear {
 #subtitle-ai-local-actions:empty + .select-wrap .select-btn { width: var(--set-action-pair); }
 #subtitle-ai-note { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #subtitle-ai-note[hidden] { display: none; }
-#subtitle-ai-connection { min-height: 26px; display: flex; justify-content: flex-start; text-align: left; font-weight: 600; }
-#subtitle-ai-connection[hidden] { display: none; }
-#subtitle-ai-connection[data-state="pending"] { color: var(--text); }
-#subtitle-ai-connection[data-state="ready"] { color: var(--ok); }
-#subtitle-ai-connection[data-state="error"] { color: var(--failed); }
-#subtitle-ai-connection .spin { flex: none; width: 13px; height: 13px; }
-#subtitle-ai-connection-icon { flex: none; }
-#subtitle-ai-connection-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subtitle-setting-status { min-height: 26px; display: flex; justify-content: flex-start; text-align: left; font-weight: 600; }
+.subtitle-setting-status[hidden] { display: none; }
+.subtitle-setting-status[data-state="pending"] { color: var(--text); }
+.subtitle-setting-status[data-state="ready"] { color: var(--ok); }
+.subtitle-setting-status[data-state="error"] { color: var(--failed); }
+.subtitle-setting-status .spin { flex: none; width: 13px; height: 13px; }
+.subtitle-setting-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#subtitle-ai-connection[data-guided="true"] #subtitle-ai-connection-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 
 /* 原生 select 藏起来（弹出列表是系统矩形，做不了圆角），由 .select-btn / .select-menu 接管 */
 .select { display: none; }
@@ -2007,6 +2038,7 @@ mark.hl {
   cursor: default;
 }
 .info::before { content: "i"; }
+.info[data-tip-mark]::before { content: attr(data-tip-mark); }
 
 /* 悬浮说明：卡片 + 指向小尖。尖用 CSS 三角，朝向由 tip / tip-up 决定。 */
 .tip {
@@ -2686,7 +2718,7 @@ button, input, textarea, a, select, .modal-x, .win-ctrls, .search { -webkit-app-
 #cloud-accounts-card { overflow-anchor:none; }
 
 #pane-settings { --settings-control-height:28px; }
-#pane-settings :is(button:not(.select-item, .switch, .acc), input:not([type="hidden"]), summary) {
+#pane-settings :is(button:not(.select-item, .switch, .acc, .whisper-model-card), input:not([type="hidden"]), summary) {
   box-sizing:border-box;
   height:var(--settings-control-height);
   min-height:var(--settings-control-height);
