@@ -6,13 +6,13 @@
 
 **下载文件、网盘资源和视频合集，下载后还能处理字幕和试听音频。**
 
-[![Windows 版 0.2.52](https://img.shields.io/badge/Windows%20%E7%89%88-0.2.52-C7771A)](https://github.com/cgeek-dev/shandian-download/releases/tag/v0.2.52-windows)
+[![Windows 版 0.2.53](https://img.shields.io/badge/Windows%20%E7%89%88-0.2.53-C7771A)](https://github.com/cgeek-dev/shandian-download/releases/tag/v0.2.53-windows)
 [![实测 Windows 10 和 11](https://img.shields.io/badge/%E5%AE%9E%E6%B5%8B-Windows%2010%20%2F%2011%20x64-2563A6)](windows/README.md#已验证环境)
 [![随包扩展支持 Chrome 和 Edge](https://img.shields.io/badge/%E9%9A%8F%E5%8C%85%E6%89%A9%E5%B1%95-Chrome%20%2F%20Edge-327474)](#安装与更新)
 [![界面语言为简体中文](https://img.shields.io/badge/%E7%95%8C%E9%9D%A2-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-566478)](windows/README.md#已验证环境)
 [![GPL-3.0 许可证](https://img.shields.io/badge/License-GPL--3.0-566478)](LICENSE)
 
-**[下载 Windows 版](https://github.com/cgeek-dev/shandian-download/releases/tag/v0.2.52-windows)**　·　[下载 macOS 版](https://github.com/chenmozhe008/shandian-download/releases/latest)　·　[界面展示](#界面展示)　·　[播放与字幕](#播放与字幕)　·　[下载来源](#能下载什么)　·　[安装与更新](#安装与更新)　·　[版本记录](https://github.com/cgeek-dev/shandian-download/blob/v0.2.52-windows/windows/CHANGELOG.md)
+**[下载 Windows 版](https://github.com/cgeek-dev/shandian-download/releases/tag/v0.2.53-windows)**　·　[下载 macOS 版](https://github.com/chenmozhe008/shandian-download/releases/latest)　·　[界面展示](#界面展示)　·　[播放与字幕](#播放与字幕)　·　[下载来源](#能下载什么)　·　[安装与更新](#安装与更新)　·　[版本记录](https://github.com/cgeek-dev/shandian-download/blob/v0.2.53-windows/windows/CHANGELOG.md)
 
 </div>
 
@@ -75,11 +75,11 @@
 
 | 版本 | 怎么用 |
 | --- | --- |
-| **安装版** | 下载并运行[安装版 EXE](https://github.com/cgeek-dev/shandian-download/releases/download/v0.2.52-windows/Shandian-0.2.52-Windows-x64-setup.exe)。安装后在「设置 → 关于」可检查和安装更新，发现新版时右下角也会提示。 |
-| **便携版** | 下载并完整解压[便携版 ZIP](https://github.com/cgeek-dev/shandian-download/releases/download/v0.2.52-windows/Shandian-0.2.52-Windows-x64-Portable.zip)，再运行「闪电全能下载.exe」。包内附有便携版工具。 |
+| **安装版** | 下载并运行[安装版 EXE](https://github.com/cgeek-dev/shandian-download/releases/download/v0.2.53-windows/Shandian-0.2.53-Windows-x64-setup.exe)。安装后在「设置 → 关于」可检查和安装更新，发现新版时右下角也会提示。 |
+| **便携版** | 下载并完整解压[便携版 ZIP](https://github.com/cgeek-dev/shandian-download/releases/download/v0.2.53-windows/Shandian-0.2.53-Windows-x64-Portable.zip)，再运行「闪电全能下载.exe」。包内附有便携版工具。 |
 | **浏览器扩展** | 需要完整下载能力时，请在「设置 → 浏览器扩展」按指引，在实际使用的 Chrome 或 Edge 加载随包扩展。商店版无法连接 Windows 版。 |
 
-浏览器或安全软件有时会提示新发布的安装包。请从[正式发布页](https://github.com/cgeek-dev/shandian-download/releases/tag/v0.2.52-windows)下载，并按[SHA256SUMS.txt](https://github.com/cgeek-dev/shandian-download/releases/download/v0.2.52-windows/SHA256SUMS.txt)核对文件。想免安装使用，可选同一发布页的便携 ZIP，完整解压到独立文件夹后运行。
+浏览器或安全软件有时会提示新发布的安装包。请从[正式发布页](https://github.com/cgeek-dev/shandian-download/releases/tag/v0.2.53-windows)下载，并按[SHA256SUMS.txt](https://github.com/cgeek-dev/shandian-download/releases/download/v0.2.53-windows/SHA256SUMS.txt)核对文件。想免安装使用，可选同一发布页的便携 ZIP，完整解压到独立文件夹后运行。
 
 ## 能下载什么
 
@@ -111,4 +111,4 @@
 
 Windows 源码在 `windows/`。桌面程序使用 **Rust / Tauri / WebView2**，随包扩展使用 **JavaScript**。下载内核使用 Gopeed，视频来源使用 yt-dlp 等工具。
 
-[Windows 问题反馈](https://github.com/cgeek-dev/shandian-download/issues/new/choose) · [0.2.52 源码与构建](https://github.com/cgeek-dev/shandian-download/blob/v0.2.52-windows/windows/README.md) · [已合并的 Windows PR](https://github.com/chenmozhe008/shandian-download/pull/2) · [GPL-3.0 许可证](LICENSE)
+[Windows 问题反馈](https://github.com/cgeek-dev/shandian-download/issues/new/choose) · [0.2.53 源码与构建](https://github.com/cgeek-dev/shandian-download/blob/v0.2.53-windows/windows/README.md) · [已合并的 Windows PR](https://github.com/chenmozhe008/shandian-download/pull/2) · [GPL-3.0 许可证](LICENSE)
