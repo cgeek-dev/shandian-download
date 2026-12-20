@@ -36,9 +36,9 @@
   button:hover { background: var(--btn2-hover); }
   #open, #folder { display: inline-flex; align-items: center; gap: 5px; }
   #folder[hidden] { display: none; }
-  #folder { background: var(--tint); border-color: transparent; color: var(--on-tint); }
+  #folder { background: var(--tint); border-color: transparent; color: var(--on-accent-filled); }
   #folder:hover { background: var(--tint-press); }
-  #open.relogin { background: var(--tint); border-color: transparent; color: var(--on-tint); }
+  #open.relogin { background: var(--tint); border-color: transparent; color: var(--on-accent-filled); }
   #open .update-logo { display: none; }
   #open.update .update-logo { display: block; width: 17px; height: 17px; }
   #open.update svg { display: none; }
@@ -70,12 +70,13 @@
   let timer;
   let noAuto = false;
   let updateVersion = null;
+  let updating = false;
   const close = () => invoke("done_close").catch(() => {});
   // 鼠标停在卡片上时别消失，移开再算 8 秒
   const arm = () => { clearTimeout(timer); if (noAuto) return; timer = setTimeout(close, 8000); };
   async function pull() {
     const d = await invoke("done_pending").catch(() => null);
-    if (!d) return;
+    if (!d || updating) return;
     const previousVersion = updateVersion;
     updateVersion = String(d.id).startsWith("__windows_update__:") ? d.id.split(":")[1] : null;
     $("open").classList.toggle("update", !!updateVersion);
@@ -127,14 +128,18 @@
   }
   $("open").addEventListener("click", async () => {
     if (!updateVersion) { await invoke("done_action", { action: "open" }).catch(() => {}); return; }
-    $("open").disabled = true;
-    $("update-meter").value = 0;
-    $("update-meter").hidden = false;
-    $("name").textContent = "正在下载安装包…";
+    beginChecking();
     try { await invoke("update_install", { version: updateVersion }); }
     catch (error) { showUpdateRetry(String(error)); }
   });
+  function beginChecking() {
+    updating = true;
+    $("open").disabled = true;
+    $("update-meter").hidden = true;
+    $("name").textContent = "正在确认最新版本…";
+  }
   function showUpdateRetry(text) {
+    updating = false;
     $("update-meter").hidden = true;
     $("name").textContent = text;
     $("name").title = text;
@@ -142,7 +147,24 @@
     $("open").querySelector("span").textContent = "重试更新";
   }
   listen?.("update-progress", ({ payload }) => {
-    if (!updateVersion || payload?.version !== updateVersion) return;
+    if (!updateVersion || !payload) return;
+    if (payload.phase === "checking") {
+      beginChecking();
+      return;
+    }
+    if (payload.phase === "selected") {
+      beginChecking();
+      updateVersion = payload.version;
+      $("name").textContent = "正在准备 " + updateVersion + "…";
+      $("name").title = "闪电全能下载 " + updateVersion;
+      return;
+    }
+    if (payload.phase === "unavailable") {
+      updating = false;
+      updateVersion = null;
+      return;
+    }
+    if (!updating || (payload.version !== updateVersion && !["failed", "retry"].includes(payload.phase))) return;
     if (payload.phase === "retry" || payload.phase === "failed") {
       showUpdateRetry(payload.message || "安装已关闭，可重试更新");
       return;
@@ -151,14 +173,24 @@
     const percent = Math.round(Math.min(100, Math.max(0, Number(payload.percent) || 0)));
     $("update-meter").value = payload.phase === "verifying" || payload.phase === "installing" ? 100 : percent;
     $("update-meter").hidden = false;
-    $("name").textContent = payload.phase === "installing" ? "正在安装更新…" :
-      payload.phase === "verifying" ? "正在校验安装包…" : "正在下载 " + percent + "%";
+    const bps = payload.bytesPerSecond;
+    const rate = !Number.isFinite(bps) ? "" : bps >= 1048576
+      ? " · " + (bps / 1048576).toFixed(1) + " MB/s"
+      : " · " + Math.floor(bps / 1024) + " KB/s";
+    const text = payload.phase === "installing" ? "正在安装更新…" :
+      payload.phase === "verifying" ? "正在校验安装包…" : "下载 " + percent + "%" + rate;
+    $("name").textContent = $("name").title = text;
   });
   $("folder").addEventListener("click", () => { invoke("done_action", { action: "folder" }).catch(() => {}); });
   $("close").addEventListener("click", close);
   document.body.addEventListener("mouseenter", () => clearTimeout(timer));
   document.body.addEventListener("mouseleave", arm);
   listen?.("done-data", pull);
+  if (listen) {
+    listen("sd-update-accent", ({ payload }) => {
+      window.__sdSetAccent(payload.name, payload.vars);
+    }).then(() => window.__TAURI__?.event?.emitTo("main", "sd-update-accent-request")).catch(() => {});
+  }
   pull();
 </script>
 </body>

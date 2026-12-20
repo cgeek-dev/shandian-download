@@ -5,7 +5,7 @@
 #   - 全局下载限速（BT 和直链共用，配置 extra.shandianDownloadLimit，KB/s）
 #   - PUT /api/v1/tasks/{id}/stream：边下边播
 #
-# 前置：Go 1.24.x 与 MinGW-w64（含 g++）。路径用环境变量给，默认放在 C:/ShandianBuild。
+# 前置：Go 1.24.x 与 MinGW-w64（含 g++）。路径用环境变量给，默认放在用户临时目录。
 #   GO_BIN      Go 的 bin 目录
 #   MINGW_BIN   MinGW-w64 的 bin 目录（里面要有 gcc.exe、g++.exe）
 #   BUILD_DIR   构建目录（源码、模块缓存、产物都在这里）
@@ -14,7 +14,7 @@
 # 几十 KB/s），Windows 同样。编完会检查二进制里确实链进了 libutp，没链上直接报错。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-B="${BUILD_DIR:-C:/ShandianBuild}"
+B="${BUILD_DIR:-${TMPDIR:-${TEMP:?请设置 BUILD_DIR 或 TEMP}}/shandian-build}"
 GO_BIN="${GO_BIN:-$B/go/bin}"
 MINGW_BIN="${MINGW_BIN:-$B/msys64/mingw64/bin}"
 # 上游版本可以覆盖，用来试新版本（补丁能否打上见 check_upstream.sh）：

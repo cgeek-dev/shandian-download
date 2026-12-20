@@ -1,7 +1,7 @@
 #!/bin/bash
 # signed 从已归档的 NSIS 正式包生成独立签名版。无该参数时沿用历史开发打包流程。
 #
-# 前置：C:/ShandianBuild/out/shandian-<应用版本>/ 里已经是要发的版本（主程序、gopeed.exe、
+# 前置：构建目录下的 out/shandian-<应用版本>/ 里已经是要发的版本（主程序、gopeed.exe、
 # WebView2Loader.dll、yt-dlp.exe、BrowserExtension）。这个目录原样打进安装包。
 #
 # 旧流程的结构说明见 stub/src/main.rs。
@@ -9,7 +9,7 @@ set -e
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # 用户协议、隐私说明只维护 ui/legal.js 一份：打包前同步到安装器，两边内容永远一致
-BUILD=/c/ShandianBuild
+BUILD="${BUILD_DIR:-$(cygpath -u "${TEMP:?请设置 BUILD_DIR 或 TEMP}")/shandian-build}"
 if [[ "${1:-}" == signed ]]; then
   : "${SHANDIAN_OUT:?Provide the archived release payload directory, e.g. output/windows/0.1.74/plain}"
   : "${SHANDIAN_SIGNED_DEST:?Provide the separate signed setup.exe path}"

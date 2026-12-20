@@ -14,6 +14,13 @@ struct Progress {
     state: String,
     message: String,
     fingerprint: Option<String>,
+    rejected: Option<(String, &'static str)>,
+}
+#[derive(PartialEq, Eq)]
+struct AliResume {
+    id: String,
+    owner: [u8; 32],
+    revision: u64,
 }
 struct OfficialGrant {
     id: String,
@@ -26,7 +33,9 @@ struct Ticket {
     target: Target,
     login_url: String,
     transfer: bool,
+    manual: bool,
     resume_token: Option<String>,
+    ali_resume: Option<AliResume>,
     official: Option<OfficialGrant>,
     created: u64,
     progress: Mutex<Progress>,
@@ -36,7 +45,9 @@ struct Ticket {
 }
 static TICKETS: OnceLock<Mutex<HashMap<String, Arc<Ticket>>>> = OnceLock::new();
 static EXT_OFFICIAL: AtomicBool = AtomicBool::new(false);
+static EXT_MANUAL: AtomicBool = AtomicBool::new(false);
 static EXT_RESUME_LINK: AtomicBool = AtomicBool::new(false);
+static EXT_ALI_RESUME: AtomicBool = AtomicBool::new(false);
 static EXT_LINK: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 fn tickets() -> &'static Mutex<HashMap<String, Arc<Ticket>>> {
     TICKETS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -103,6 +114,8 @@ fn get(id: &str) -> Result<Arc<Ticket>, String> {
 fn metadata(t: &Ticket) -> Value {
     let p = t.progress.lock().unwrap();
     let mut payload = json!({"ok":p.state!="error"&&p.state!="cancelled","ticket":t.id,"provider":t.provider,"target":scope(&t.target),"targetLabel":t.target.label,"loginUrl":t.login_url,"transferSession":t.transfer,"state":p.state,"message":p.message});
+    if t.manual { payload["manual"] = json!(true); }
+    if t.ali_resume.is_some() { payload["aliResume"] = json!(true); }
     if let Some(grant) = &t.official {
         payload["official"] = json!({"code":grant.code,"expiresAt":grant.expires_at});
     }
@@ -128,7 +141,7 @@ fn finish(t: &Ticket, state: &str, message: String) {
         if state == "ready" {
             crate::float::clear_cloud_account_notice(app, &t.provider, t.target.nas);
         }
-        let _=app.emit("cloud-account-linked",json!({"provider":t.provider,"target":scope(&t.target),"targetLabel":t.target.label,"origin":if t.target.nas{"nas:"}else{""},"state":state,"message":public_message}));
+        let _=app.emit("cloud-account-linked",json!({"ticket":t.id,"provider":t.provider,"target":scope(&t.target),"targetLabel":t.target.label,"origin":if t.target.nas{"nas:"}else{""},"state":state,"message":public_message}));
     }
 }
 
@@ -151,7 +164,9 @@ pub(super) fn register_extension(value: &Value) {
         return;
     }
     EXT_OFFICIAL.store(value["cloudAccountOfficial"] == true, Ordering::SeqCst);
+    EXT_MANUAL.store(value["cloudAccountManual"] == true, Ordering::SeqCst);
     EXT_RESUME_LINK.store(value["cloudResumeAccount"] == true, Ordering::SeqCst);
+    EXT_ALI_RESUME.store(value["cloudAliResumeAuto"] == true, Ordering::SeqCst);
     let ids = value["cloudAccountProviders"]
         .as_array()
         .into_iter()
@@ -160,7 +175,7 @@ pub(super) fn register_extension(value: &Value) {
         .filter(|id| {
             matches!(
                 *id,
-                "pikpak" | "guangya" | "quark" | "uc" | "pan115" | "pan123" | "mobile"
+                "pikpak" | "guangya" | "quark" | "uc" | "pan115" | "pan123" | "mobile" | "ali"
             )
         })
         .map(str::to_string)
@@ -187,6 +202,9 @@ pub(super) fn legacy_busy(id: &str) -> bool {
     })
 }
 fn login_profile(id: &str) -> Result<(String, bool, bool), String> {
+    if id == "ali" {
+        return Ok(("https://www.alipan.com/drive/file/all".into(), false, false));
+    }
     if id == "pikpak" {
         return Ok(("https://mypikpak.com/drive/".into(), true, false));
     }
@@ -207,7 +225,66 @@ pub(super) async fn start(provider_id: String, origin: String) -> Result<Value, 
             .await.is_ok_and(|value| value["available"] == true);
         if available { return start_official(&state, dest).await; }
     }
-    start_request(provider_id,origin,true,None).await
+    start_request(provider_id,origin,true,false,None,None).await
+}
+
+pub(super) async fn start_manual_browser(provider: String, origin: String) -> Result<Value, String> {
+    if !browser_ready(&provider) || !EXT_MANUAL.load(Ordering::SeqCst) {
+        return Err("请在已登录网盘的 Edge 或 Chrome 中重新加载闪电扩展，或改用客户端内登录".into());
+    }
+    start_request(provider, origin, false, true, None, None).await
+}
+
+pub(super) async fn start_alipan_resume(id: String) -> Result<Value, String> {
+    if !browser_ready("ali") || !EXT_ALI_RESUME.load(Ordering::SeqCst) {
+        return Err("请在浏览器中重新加载闪电扩展，或改用客户端扫码。".into());
+    }
+    let app = app()?;
+    let state = app.state::<AppState>();
+    let owner = crate::engine::alipan_resume_owner(&id, &state).await?;
+    let revision = super::task_control_revision(&id, false);
+    start_request("ali".into(), String::new(), false, false, None, Some(AliResume { id, owner, revision })).await
+}
+
+pub(super) fn cancel_pending_browser_for_client(state: &AppState, provider: &str, origin: &str) -> Result<(), String> {
+    let dest = target(state, origin)?;
+    let active = tickets().lock().unwrap().values().find(|ticket| {
+        ticket.manual && ticket.provider == provider && ticket.target.fingerprint == dest.fingerprint
+            && now().saturating_sub(ticket.created) <= TTL
+            && matches!(ticket.progress.lock().unwrap().state.as_str(), "pending" | "linking")
+    }).cloned();
+    if let Some(ticket) = active { manual_browser_action(state, &ticket.id, "cancel")?; }
+    Ok(())
+}
+
+pub(super) fn manual_browser_action(state: &AppState, id: &str, action: &str) -> Result<Value, String> {
+    let ticket = get(id)?;
+    if !(ticket.manual || ticket.ali_resume.is_some()) || !current_target(state, &ticket.target) {
+        return Err("网页关联请求已变化，请重新发起".into());
+    }
+    match action {
+        "status" => {},
+        "open" => {
+            if ticket.progress.lock().unwrap().state == "pending" {
+                open_login_page(&ticket.login_url)?;
+            }
+        },
+        "cancel" => {
+            let mut progress = ticket.progress.lock().unwrap();
+            match progress.state.as_str() {
+                "linking" => return Err("正在验证浏览器账号，请等这次关联完成".into()),
+                "pending" => {
+                    progress.state = "cancelled".into();
+                    progress.message = "已取消网页关联".into();
+                    drop(progress);
+                    ticket.notify.notify_waiters();
+                }
+                _ => {}
+            }
+        },
+        _ => return Err("网页关联操作无效".into()),
+    }
+    Ok(metadata(&ticket))
 }
 
 pub(super) fn target_fingerprint(state: &AppState, origin: &str) -> Result<String, String> {
@@ -218,7 +295,7 @@ pub(super) async fn start_resume(provider_id: String, origin: String, token: Str
     if !browser_ready(&provider_id) || !EXT_RESUME_LINK.load(Ordering::SeqCst) {
         return Err("当前浏览器扩展不支持在续传时关联".into());
     }
-    start_request(provider_id, origin, true, Some((token, fingerprint))).await
+    start_request(provider_id, origin, true, false, Some((token, fingerprint)), None).await
 }
 
 #[cfg(feature = "nas")]
@@ -247,9 +324,9 @@ async fn start_official(state: &AppState, dest: Target) -> Result<Value, String>
     let id = format!("{:032x}", rand::random::<u128>());
     page.query_pairs_mut().append_pair("shandian-account-link", &id);
     let ticket = Arc::new(Ticket {
-        id: id.clone(), provider:"pikpak".into(), target:dest, login_url:page.into(), transfer:false, resume_token:None,
+        id: id.clone(), provider:"pikpak".into(), target:dest, login_url:page.into(), transfer:false, manual:false, resume_token:None, ali_resume:None,
         official:Some(OfficialGrant{id:remote_id.into(),code:code.into(),expires_at}), created:now(),
-        progress:Mutex::new(Progress{state:"pending".into(),message:"请在 PikPak 官方网页输入短码并确认".into(),fingerprint:None}),
+        progress:Mutex::new(Progress{state:"pending".into(),message:"请在 PikPak 官方网页输入短码并确认".into(),fingerprint:None,rejected:None}),
         notify:tokio::sync::Notify::new(), working:AtomicBool::new(false), approved:AtomicBool::new(false),
     });
     {
@@ -284,10 +361,13 @@ async fn poll_official(state: &AppState, t: &Ticket, grant: &OfficialGrant) -> R
     Ok(metadata(t))
 }
 
-async fn start_request(provider_id: String, origin: String, open_page: bool, resume: Option<(String,String)>) -> Result<Value, String> {
+async fn start_request(provider_id: String, origin: String, open_page: bool, manual: bool, resume: Option<(String,String)>, ali_resume: Option<AliResume>) -> Result<Value, String> {
     let app = app()?;
     let state = app.state::<AppState>();
     let dest = target(&state, &origin)?;
+    if provider_id == "ali" && resume.is_some() {
+        return Err("请重新读取阿里云盘分享".into());
+    }
     let resume_token = match resume {
         Some((token, fingerprint)) if fingerprint == dest.fingerprint => Some(token),
         Some(_) => return Err("下载位置的连接已变化，请在原任务重新点继续".into()),
@@ -312,14 +392,14 @@ async fn start_request(provider_id: String, origin: String, open_page: bool, res
             .cloned()
     };
     if let Some(t) = existing {
-        if t.target.fingerprint == dest.fingerprint {
+        if t.target.fingerprint == dest.fingerprint && t.manual == manual && t.ali_resume == ali_resume {
             if open_page {
                 if desktop { spawn_desktop(t.clone()); launch_guangya()?; }
                 else { open_login_page(&t.login_url)?; }
             }
             return Ok(metadata(&t));
         }
-        if !open_page { return Err("关联目标已变化，请重新打开扩展确认目标".into()); }
+        if !open_page && t.target.fingerprint != dest.fingerprint { return Err("已有另一端的网页登录关联，请先完成该请求".into()); }
         let mut progress = t.progress.lock().unwrap();
         if progress.state == "pending" {
             progress.state = "cancelled".into();
@@ -343,26 +423,37 @@ async fn start_request(provider_id: String, origin: String, open_page: bool, res
             .append_pair("shandian-account-link", &id);
         u.into()
     };
+    let message = if ali_resume.is_some() {
+        "正在确认浏览器是否登录了原任务的阿里云盘账号"
+    } else if manual {
+        "在已登录的官方网盘网页打开闪电扩展，再点击关联"
+    } else if provider_id == "ali" && dest.nas {
+        "请在阿里云盘网页完成登录，再点「关联到 NAS」"
+    } else if provider_id == "ali" {
+        "请在阿里云盘网页完成登录，再点「关联到本机」"
+    } else if desktop {
+        "请在光鸭电脑版登录，软件会继续关联"
+    } else if open_page {
+        "请在打开的网盘网页完成登录，之后会自动关联"
+    } else {
+        "请在网盘网页或扩展弹窗中点击关联"
+    };
     let t = Arc::new(Ticket {
         id: id.clone(),
-        provider: provider_id,
+        provider: provider_id.clone(),
         target: dest,
         login_url,
         transfer,
+        manual,
         resume_token,
+        ali_resume,
         official: None,
         created: now(),
         progress: Mutex::new(Progress {
             state: "pending".into(),
-            message: if desktop {
-                "请在光鸭电脑版登录，软件会继续关联"
-            } else if open_page {
-                "请在打开的网盘网页完成登录，之后会自动关联"
-            } else {
-                "请在网盘网页或扩展弹窗中点击关联"
-            }
-            .into(),
+            message: message.into(),
             fingerprint: None,
+            rejected: None,
         }),
         notify: tokio::sync::Notify::new(),
         working: AtomicBool::new(false),
@@ -377,7 +468,7 @@ async fn start_request(provider_id: String, origin: String, open_page: bool, res
                     "pending" | "linking"
                 )
         }) {
-            if old.target.fingerprint == t.target.fingerprint {
+            if old.target.fingerprint == t.target.fingerprint && old.manual == manual && old.ali_resume == t.ali_resume {
                 return Ok(metadata(old));
             }
             return Err(format!("正在关联到{}，请先完成当前关联", old.target.label));
@@ -559,6 +650,15 @@ fn prepare_fields(id: &str, mut fields: Value) -> Result<Value, String> {
     if !fields.is_object() || fields.to_string().len() > 131072 {
         return Err("网页登录信息无效".into());
     }
+    if id == "ali" {
+        if !fields["access_token"].as_str().is_some_and(|s| !s.is_empty() && s.len() <= 8192 && !s.chars().any(char::is_whitespace))
+            || fields.as_object().unwrap().iter().any(|(k, v)| {
+                !matches!(k.as_str(), "access_token" | "expires_at") || !v.is_string()
+            }) {
+            return Err("请先在阿里云盘官方网页完成登录".into());
+        }
+        return Ok(fields);
+    }
     if id == "pikpak" {
         let c = fields["c"].as_object().ok_or("请先在PikPak网页完成登录")?;
         let allowed = [
@@ -626,6 +726,10 @@ fn prepare_fields(id: &str, mut fields: Value) -> Result<Value, String> {
     Ok(fields)
 }
 
+pub(super) async fn associate_local_quark(state: &AppState, cookie: String) -> Result<(), String> {
+    import_target(state, &target(state, "")?, "quark", json!({"cookie":cookie})).await
+}
+
 async fn import_target(
     state: &AppState,
     dest: &Target,
@@ -652,6 +756,9 @@ async fn import_target(
         {
             return Err("当前版本未启用NAS".into());
         }
+    }
+    if id == "ali" {
+        return crate::alipan_share::associate(state, &fields).await;
     }
     let c = manager(state);
     if id == "pikpak" {
@@ -782,9 +889,10 @@ fn ensure_provider_matches(t: &Ticket, provider_id: &str) -> Result<(), String> 
     }
     Ok(())
 }
-pub(super) async fn submit(id: &str, provider_id: &str, fields: Value) -> Result<Value, String> {
+pub(super) async fn submit(id: &str, provider_id: &str, fields: Value, confirmed: bool) -> Result<Value, String> {
     let t = get(id)?;
     ensure_provider_matches(&t,provider_id)?;
+    if t.manual && !confirmed { return Err("请在当前官方网盘网页点击关联，确认使用该账号".into()); }
     let app = app()?;
     let state = app.state::<AppState>();
     if !current_target(&state, &t.target) {
@@ -801,19 +909,52 @@ pub(super) async fn submit(id: &str, provider_id: &str, fields: Value) -> Result
         "{:x}",
         Sha256::digest(serde_json::to_vec(&fields).map_err(|_| "网页登录信息无效")?)
     );
-    let start = claim_fields(&t, fingerprint)?;
+    let rejected = || {
+        let progress = t.progress.lock().unwrap();
+        if progress.state != "pending" { return None; }
+        progress.rejected.as_ref().and_then(|(previous, reason)| (previous == &fingerprint).then_some(*reason))
+    };
+    let pending = |reason| json!({"ok":false,"provider":provider_id,"target":"local","state":"pending","retryReason":reason});
+    if let Some(reason) = rejected() { return Ok(pending(reason)); }
+    let fields = if t.ali_resume.is_some() { prepare_fields("ali", fields)? } else { fields };
+    let start = claim_fields(&t, fingerprint.clone())?;
     if start {
-        match import_target(&state, &t.target, provider_id, fields).await {
+        let result = if let Some(resume) = &t.ali_resume {
+            crate::alipan_share::associate_resume(&state, &fields, &resume.owner, |account| {
+                let progress = t.progress.lock().unwrap();
+                if progress.state != "linking" || now().saturating_sub(t.created) > TTL
+                    || super::task_control_revision(&resume.id, false) != resume.revision {
+                    return Err("原任务已变更，请回到任务重新点击继续".into());
+                }
+                crate::alipan_share::save_account(&state, account)
+            }).await
+        } else {
+            import_target(&state, &t.target, provider_id, fields).await
+        };
+        match result {
             Ok(()) => finish(
                 &t,
                 "ready",
                 format!("已关联到{}，可以回软件查看", t.target.label),
             ),
+            Err(e) if t.ali_resume.is_some() && matches!(e.as_str(), crate::alipan_share::LOGIN | crate::alipan_share::RESUME_ACCOUNT) => {
+                let reason = if e == crate::alipan_share::LOGIN { "login" } else { "account" };
+                let mut progress = t.progress.lock().unwrap();
+                if progress.state == "linking" {
+                    progress.state = "pending".into();
+                    progress.message = e;
+                    progress.fingerprint = None;
+                    progress.rejected = Some((fingerprint.clone(), reason));
+                    t.notify.notify_waiters();
+                    return Ok(pending(reason));
+                }
+            }
             Err(e) => finish(&t, "error", sdk::safe_error(&e)),
         }
     } else {
         wait(&t).await
     }
+    if let Some(reason) = rejected() { return Ok(pending(reason)); }
     Ok(metadata(&t))
 }
 
@@ -864,7 +1005,7 @@ pub(super) async fn http(
                 let p=value["provider"].as_str().ok_or("请选择网盘")?;
                 let (_,_,desktop)=login_profile(p)?;
                 if desktop { return Err("请在软件中发起关联".into()); }
-                start_request(p.into(),String::new(),false,None).await
+                start_request(p.into(),String::new(),false,false,None,None).await
             }
             "/extension/cloud-account/start" if method == "POST" && (ext || nas) => {
                 let p = value["provider"].as_str().ok_or("请选择网盘")?;
@@ -895,6 +1036,7 @@ pub(super) async fn http(
                     }
                     let mut progress = t.progress.lock().unwrap();
                     if progress.state == "error" {
+                        if t.manual || t.ali_resume.is_some() { return Err("这次网页关联已结束，请回闪电重新发起".into()); }
                         progress.state = "pending".into();
                         progress.message.clear();
                         progress.fingerprint = None;
@@ -924,6 +1066,7 @@ pub(super) async fn http(
                     value["ticket"].as_str().unwrap_or(""),
                     value["provider"].as_str().unwrap_or(""),
                     value["fields"].clone(),
+                    value["confirmed"] == true,
                 )
                 .await
             }
@@ -951,13 +1094,16 @@ mod tests {
             },
             login_url: "https://pan.quark.cn/".into(),
             transfer: false,
+            manual: false,
             resume_token: None,
+            ali_resume: None,
             official: None,
             created: now(),
             progress: Mutex::new(Progress {
                 state: "pending".into(),
                 message: String::new(),
                 fingerprint: None,
+                rejected: None,
             }),
             notify: tokio::sync::Notify::new(),
             working: AtomicBool::new(false),
@@ -994,8 +1140,8 @@ mod tests {
         )
         .is_err());
         assert!(prepare_fields("pan123", json!({"AccessToken":"synthetic"})).is_ok());
-        assert!(prepare_fields("guangya",json!({"client_id":"aMe-8VSlkrbQXpUR","access_token":"test_access_token","refresh_token":"test_refresh_token","device_id":"0123456789abcdef0123456789abcdef"})).is_ok());
-        assert!(prepare_fields("pan123", json!({"access_token":"test_access_token"})).is_err());
+        assert!(prepare_fields("guangya",json!({"client_id":"aMe-8VSlkrbQXpUR","access_token":"synthetic-access","refresh_token":"synthetic-refresh","device_id":"0123456789abcdef0123456789abcdef"})).is_ok());
+        assert!(prepare_fields("pan123", json!({"access_token":"wrong-case"})).is_err());
         assert!(prepare_fields(
             "guangya",
             json!({"client_id":"web","access_token":"x","refresh_token":"y","device_id":"z"})

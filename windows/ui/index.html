@@ -18,7 +18,7 @@
   <symbol id="i-down" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.4v7.3M8.7 11.5L12 14.8l3.3-3.3"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.2 12.3l2.6 2.6 5-5.2"/></symbol>
   <!-- 回收站：官方实心 SVG，桶盖/桶身/提手都在一条 path 里，挖空靠子路径回转 -->
-  <symbol id="i-sort" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M20 4V16H23L19 21L15 16H18V4H20ZM12 18V20H3V18H12ZM14 11V13H3V11H14ZM14 4V6H3V4H14Z"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24"><g transform="translate(-.9 -.45)"><path fill="currentColor" stroke="none" d="M20 4V16H23L19 21L15 16H18V4H20ZM12 18V20H3V18H12ZM14 11V13H3V11H14ZM14 4V6H3V4H14Z"/></g></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M17 6H22V8H20V21C20 21.5523 19.5523 22 19 22H5C4.44772 22 4 21.5523 4 21V8H2V6H7V3C7 2.44772 7.44772 2 8 2H16C16.5523 2 17 2.44772 17 3V6ZM18 8H6V20H18V8ZM9 11H11V17H9V11ZM13 11H15V17H13V11ZM9 4V6H15V4H9Z"/></symbol>
   <!-- 下载历史：圆圈箭头 + 时钟指针 -->
   <symbol id="i-history" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 2C17.5228 2 22 6.47715 22 12C22 17.5228 17.5228 22 12 22C6.47715 22 2 17.5228 2 12H4C4 16.4183 7.58172 20 12 20C16.4183 20 20 16.4183 20 12C20 7.58172 16.4183 4 12 4C9.25022 4 6.82447 5.38734 5.38451 7.50024L8 7.5V9.5H2V3.5H4L3.99989 5.99918C5.82434 3.57075 8.72873 2 12 2ZM13 7L12.9998 11.585L16.2426 14.8284L14.8284 16.2426L10.9998 12.413L11 7H13Z"/></symbol>
@@ -29,6 +29,15 @@
   <!-- 其他文件：官方实心 SVG，右上折角直接画在路径里 -->
   <symbol id="i-doc" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M21 8V20.9932C21 21.5501 20.5552 22 20.0066 22H3.9934C3.44495 22 3 21.556 3 21.0082V2.9918C3 2.45531 3.4487 2 4.00221 2H14.9968L21 8ZM19 9H14V4H5V20H19V9Z"/></symbol>
   <symbol id="i-collection" viewBox="0 0 24 24"><path d="M8 4h10a2 2 0 0 1 2 2v10"/><rect x="4" y="8" width="12" height="12" rx="2"/><path d="M7.5 12h5m-5 4h5"/></symbol>
+  <!-- 任务封面专用 32px 矢量。2px 描边与偶数轴线避免把 24px 菜单图标放大成小数边。 -->
+  <symbol id="i-cover-video" viewBox="0 0 32 32"><g stroke-width="2"><rect x="2" y="4" width="28" height="24" rx="6"/><path fill="currentColor" stroke="none" d="M12 10 22 16 12 22Z"/></g></symbol>
+  <symbol id="i-cover-folder" viewBox="0 0 24 24"><path d="M4.9 4.15h4.08c.66 0 1.28.25 1.75.72l.99 1c.38.38.91.59 1.45.59h5.96a2.33 2.33 0 0 1 2.33 2.33v9.06a2.55 2.55 0 0 1-2.55 2.55H5.11a2.58 2.58 0 0 1-2.58-2.58V6.52a2.37 2.37 0 0 1 2.37-2.37Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-cover-collection" viewBox="0 0 32 32"><path stroke-width="2" d="M16 5.5 28.25 10.75 16 16 3.75 10.75ZM3.75 16 16 21.25 28.25 16M3.75 21.25 16 26.5 28.25 21.25"/></symbol>
+  <symbol id="i-cover-app" viewBox="0 0 32 32"><g stroke-width="2"><rect x="2" y="6" width="28" height="20" rx="4"/><path d="M2 12h28"/></g><path fill="currentColor" stroke="none" d="M8 8a1 1 0 1 1 0 2 1 1 0 0 1 0-2Zm4 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2Z"/></symbol>
+  <symbol id="i-cover-zip" viewBox="0 0 32 32"><g stroke-width="2"><rect x="2" y="6" width="28" height="6" rx="2"/><path d="M4 12v12a2 2 0 0 0 2 2h20a2 2 0 0 0 2-2V12M12 18h8"/></g></symbol>
+  <symbol id="i-cover-audio" viewBox="0 0 32 32"><g stroke-width="2"><path d="M6 16v-2a10 10 0 0 1 20 0v2M14 18v4m4-6v8"/><rect x="4" y="16" width="6" height="12" rx="3"/><rect x="22" y="16" width="6" height="12" rx="3"/></g></symbol>
+  <symbol id="i-cover-image" viewBox="0 0 32 32"><g stroke-width="2"><rect x="2" y="4" width="28" height="24" rx="4"/><circle cx="10" cy="12" r="2"/><path d="m8 28 12-12 10 8"/></g></symbol>
+  <symbol id="i-cover-doc" viewBox="0 0 32 32"><path stroke-width="2" d="M8 2h12l6 6v20a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm12 0v6h6"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7.4h8.6M18.2 7.4h2"/><path d="M4 16.4h1.6M11.2 16.4h9"/><circle cx="15.4" cy="7.4" r="2.3"/><circle cx="8.4" cy="16.4" r="2.3"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11.2v5.4"/><circle cx="12" cy="8" r=".9" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-hover-hint" viewBox="0 0 24 24"><path d="M6 5h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3.5L12 19l-2.5-3H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z"/><path d="M8 9.5h8m-8 3h5"/></symbol>
@@ -44,10 +53,10 @@
   <symbol id="i-app" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9h17M6.5 6.8h.01M9 6.8h.01"/></symbol>
   <symbol id="i-music" viewBox="0 0 24 24"><path d="M4 13v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="12" width="4" height="8" rx="2"/><rect x="17" y="12" width="4" height="8" rx="2"/><path d="M10 12v4m4-6v8" stroke-linecap="round"/></symbol>
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M20.5 15.5l-5-5-9 9"/></symbol>
-  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5h16l-6.2 7.3V19l-3.6-1.8v-4.9z"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24"><g transform="translate(0 .6)"><path d="M4 5h16l-6.2 7.3V19l-3.6-1.8v-4.9z"/></g></symbol>
   <symbol id="i-pulse" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M9 7.53861L15 21.5386L18.6594 13H23V11H17.3406L15 16.4614L9 2.46143L5.3406 11H1V13H6.6594L9 7.53861Z"/></symbol>
   <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8.3 4.6v14.8M15.7 4.6v14.8" stroke-width="2.6"/></symbol>
-  <symbol id="i-resume" viewBox="0 0 24 24"><path d="M8.4 5.8l9.2 6.2-9.2 6.2z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-resume" viewBox="0 0 24 24"><path d="M7.5 3l13.5 9-13.5 9z" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.4v13.2M5.4 12h13.2" stroke-width="2"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4" stroke-width="2"/></symbol>
   <!-- 外链：官方实心 SVG，方框 + 穿出去的箭头 -->
@@ -96,13 +105,19 @@
   <symbol id="i-sleep" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C17.5228 2 22 6.47715 22 12C22 17.5228 17.5228 22 12 22ZM12 20C16.4183 20 20 16.4183 20 12C20 7.58172 16.4183 4 12 4C7.58172 4 4 7.58172 4 12C4 16.4183 7.58172 20 12 20ZM9 9H15V15H9V9Z"/></symbol>
   <symbol id="i-github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12.001 2C6.47598 2 2.00098 6.475 2.00098 12C2.00098 16.425 4.86348 20.1625 8.83848 21.4875C9.33848 21.575 9.52598 21.275 9.52598 21.0125C9.52598 20.775 9.51348 19.9875 9.51348 19.15C7.00098 19.6125 6.35098 18.5375 6.15098 17.975C6.03848 17.6875 5.55098 16.8 5.12598 16.5625C4.77598 16.375 4.27598 15.9125 5.11348 15.9C5.90098 15.8875 6.46348 16.625 6.65098 16.925C7.55098 18.4375 8.98848 18.0125 9.56348 17.75C9.65098 17.1 9.91348 16.6625 10.201 16.4125C7.97598 16.1625 5.65098 15.3 5.65098 11.475C5.65098 10.3875 6.03848 9.4875 6.67598 8.7875C6.57598 8.5375 6.22598 7.5125 6.77598 6.1375C6.77598 6.1375 7.61348 5.875 9.52598 7.1625C10.326 6.9375 11.176 6.825 12.026 6.825C12.876 6.825 13.726 6.9375 14.526 7.1625C16.4385 5.8625 17.276 6.1375 17.276 6.1375C17.826 7.5125 17.476 8.5375 17.376 8.7875C18.0135 9.4875 18.401 10.375 18.401 11.475C18.401 15.3125 16.0635 16.1625 13.8385 16.4125C14.201 16.725 14.5135 17.325 14.5135 18.2625C14.5135 19.6 14.501 20.675 14.501 21.0125C14.501 21.275 14.6885 21.5875 15.1885 21.4875C19.259 20.1133 21.9999 16.2963 22.001 12C22.001 6.475 17.526 2 12.001 2Z"/></symbol>
   <symbol id="i-chip" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 18H18V6H6V18ZM14 20H10V22H8V20H5C4.44772 20 4 19.5523 4 19V16H2V14H4V10H2V8H4V5C4 4.44772 4.44772 4 5 4H8V2H10V4H14V2H16V4H19C19.5523 4 20 4.44772 20 5V8H22V10H20V14H22V16H20V19C20 19.5523 19.5523 20 19 20H16V22H14V20ZM8 8H16V16H8V8Z"/></symbol>
+  <symbol id="i-microphone" viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="12.5" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-3 0h6"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><path d="M15.5 3a5.5 5.5 0 0 0-5.2 7.3L3 17.6V21h3.4l2.1-2.1v-2h2v-2h2l1.5-1.5A5.5 5.5 0 1 0 15.5 3Z"/><circle cx="16.2" cy="7.8" r="1" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-subtitle-service" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 12h4m3 0h3M7 15.5h10"/></symbol>
+  <symbol id="i-subtitle-polish" viewBox="0 0 24 24"><path d="M13 6H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4M7 12.5h5M7 15.5h10M18.5 2.5l1.2 2.8 2.8 1.2-2.8 1.2-1.2 2.8-1.2-2.8-2.8-1.2 2.8-1.2z"/></symbol>
+  <symbol id="i-ai-subtitles" viewBox="0 0 64 64"><path d="M44 16H13a6 6 0 0 0-6 6v23a6 6 0 0 0 6 6h35a6 6 0 0 0 6-6V31M17 34h9m5 0h9m-23 7h27" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M52 6c.9 6.2 3.8 9.1 10 10-6.2.9-9.1 3.8-10 10-.9-6.2-3.8-9.1-10-10 6.2-.9 9.1-3.8 10-10Z" stroke-width="2.4" stroke-linejoin="round"/></symbol>
   <symbol id="i-local-model" viewBox="0 0 24 24"><rect x="4" y="4.5" width="16" height="11.5" rx="1.5"/><path d="M12 16v4m-4 0h8m-7-9 2 2 4-4"/></symbol>
   <symbol id="i-user" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M4 22C4 17.5817 7.58172 14 12 14C16.4183 14 20 17.5817 20 22H18C18 18.6863 15.3137 16 12 16C8.68629 16 6 18.6863 6 22H4ZM12 13C8.685 13 6 10.315 6 7C6 3.685 8.685 1 12 1C15.315 1 18 3.685 18 7C18 10.315 15.315 13 12 13ZM12 11C14.21 11 16 9.21 16 7C16 4.79 14.21 3 12 3C9.79 3 8 4.79 8 7C8 9.21 9.79 11 12 11Z"/></symbol>
   <symbol id="i-moon-fill" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M10 7C10 10.866 13.134 14 17 14C18.9584 14 20.729 13.1957 21.9995 11.8995C22 11.933 22 11.9665 22 12C22 17.5228 17.5228 22 12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C12.0335 2 12.067 2 12.1005 2.00049C10.8043 3.27098 10 5.04157 10 7ZM4 12C4 16.4183 7.58172 20 12 20C15.0583 20 17.7158 18.2839 19.062 15.7621C18.3945 15.9187 17.7035 16 17 16C12.0294 16 8 11.9706 8 7C8 6.29648 8.08133 5.60547 8.2379 4.938C5.71611 6.28423 4 8.9417 4 12Z"/></symbol>
   <symbol id="i-install" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M9 2V4H5L4.999 14H18.999L19 4H15V2H20C20.5523 2 21 2.44772 21 3V21C21 21.5523 20.5523 22 20 22H4C3.44772 22 3 21.5523 3 21V3C3 2.44772 3.44772 2 4 2H9ZM18.999 16H4.999L5 20H19L18.999 16ZM17 17V19H15V17H17ZM13 2V7H16L12 11L8 7H11V2H13Z"/></symbol>
   <!-- 浏览器扩展：拼图块（给「扩展文件夹」那一行用） -->
   <symbol id="i-ext" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M7 5C7 2.79086 8.79086 1 11 1C13.2091 1 15 2.79086 15 5H20C20.5523 5 21 5.44772 21 6V10.1707C21 10.4953 20.8424 10.7997 20.5774 10.9872C20.3123 11.1746 19.9728 11.2217 19.6668 11.1135C19.4595 11.0403 19.2355 11 19 11C17.8954 11 17 11.8954 17 13C17 14.1046 17.8954 15 19 15C19.2355 15 19.4595 14.9597 19.6668 14.8865C19.9728 14.7783 20.3123 14.8254 20.5774 15.0128C20.8424 15.2003 21 15.5047 21 15.8293V20C21 20.5523 20.5523 21 20 21H4C3.44772 21 3 20.5523 3 20V6C3 5.44772 3.44772 5 4 5H7ZM11 3C9.89543 3 9 3.89543 9 5C9 5.23554 9.0403 5.45952 9.11355 5.66675C9.22172 5.97282 9.17461 6.31235 8.98718 6.57739C8.79974 6.84243 8.49532 7 8.17071 7H5V19H19V17C16.7909 17 15 15.2091 15 13C15 10.7909 16.7909 9 19 9V7H13.8293C13.5047 7 13.2003 6.84243 13.0128 6.57739C12.8254 6.31235 12.7783 5.97282 12.8865 5.66675C12.9597 5.45952 13 5.23555 13 5C13 3.89543 12.1046 3 11 3Z"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path transform="rotate(42 12 12)" d="M8 4h8l-1 5 3 4v2H6v-2l3-4-1-5ZM12 15v6"/></symbol>
+  <symbol id="i-pin-next" viewBox="0 0 24 24"><path d="M4 12h15m-5-5 5 5-5 5"/></symbol>
   <symbol id="i-dl-box" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M4 19H20V12H22V20C22 20.5523 21.5523 21 21 21H3C2.44772 21 2 20.5523 2 20V12H4V19ZM14 9H19L12 16L5 9H10V3H14V9Z"/></symbol>
   <!-- 品牌侧的「闪电箭头」：路径取自 BrandGlyph.swift（1024 画布 x300–724 / y196–876），单色模板 -->
   <symbol id="i-to-local" viewBox="0 0 24 24"><path transform="rotate(-90 12 12)" fill="currentColor" stroke="none" d="M9.99994 4.99988V10.9999L16.0002 11.0002L16.0002 13.0002L9.99994 12.9999V18.9999L2.99994 12.0001L9.99994 4.99988ZM18.0001 19.0001V5.00006H20.0001V19.0001H18.0001Z"/></symbol>
@@ -158,6 +173,13 @@
       </button>
     </nav>
 
+    <div class="nav-title" id="nav-tools-label">AI工具</div>
+    <nav class="nav" aria-labelledby="nav-tools-label">
+      <button class="nav-item" data-view="local-subtitle" type="button">
+        <svg class="ic" aria-hidden="true"><use href="#i-subtitle-service"/></svg><span>生成字幕</span><b class="count" id="c-local-subtitle" hidden></b>
+      </button>
+    </nav>
+
     <div class="side-foot">
       <div class="engine">
         <span class="dot" id="engine-dot"></span>
@@ -192,7 +214,7 @@
         </span>
       </div>
       <span class="sel-count" id="sel-count" hidden></span>
-      <div class="top-actions">
+      <div class="top-actions" id="top-actions">
         <span class="search-count" id="search-count" role="status" aria-live="polite" hidden></span>
         <button class="circle" id="filter-btn" data-tip="筛选">
           <svg class="ic"><use href="#i-filter"/></svg>
@@ -212,8 +234,15 @@
         <button class="circle" id="pause-all" title="全部暂停">
           <svg class="ic"><use href="#i-pause"/></svg>
         </button>
+        <button class="circle" type="button" id="export-selected-caption" hidden aria-label="导出带字幕视频" aria-describedby="caption-export-help" data-tip="选已有视频和字幕，另存为 MP4。字幕会压进画面，不能关闭，不使用AI。" data-focus-tip>
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
+            <g transform="translate(.65 -.1)"><path d="M20.5 10V6.5a2 2 0 0 0-2-2h-14a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h7.5M17.5 12v8m-3-3 3 3 3-3"/><path d="M8 9v5l4.5-2.5Z"/></g>
+          </svg>
+        </button>
+        <span id="caption-export-help" class="toolbar-a11y-status">选已有视频和字幕，另存为 MP4。字幕会压进画面，不能关闭，不使用AI。</span>
+        <span id="export-selected-caption-status" class="toolbar-a11y-status" role="status" aria-live="polite"></span>
         <button class="primary" id="new-btn" data-tip="新建下载（Ctrl+N）">
-          <svg class="ic"><use href="#i-plus"/></svg>新建下载
+          <svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span id="new-btn-label">新建下载</span>
         </button>
         <label class="search clear-wrap">
           <svg class="ic"><use href="#i-search"/></svg>
@@ -239,6 +268,23 @@
         <div class="task-list" id="task-list"></div>
       </div>
 
+    </section>
+
+    <section class="pane" id="pane-local-subtitle" aria-labelledby="view-title" hidden>
+      <div class="scroll">
+        <article id="caption-export-task" class="caption-export-task" aria-label="导出带字幕视频" hidden>
+          <div class="caption-export-task-copy">
+            <div class="caption-export-task-name"><b>导出带字幕视频</b><span id="caption-export-task-file"></span></div>
+            <div id="caption-export-task-stage" role="status"></div>
+          </div>
+          <div class="caption-export-task-actions">
+            <button id="caption-export-task-reveal" class="ghost" type="button" hidden>查看文件</button>
+            <button id="caption-export-task-dismiss" class="circle sm" type="button" aria-label="关闭导出记录" data-tip="关闭导出记录" hidden><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+          </div>
+          <progress id="caption-export-task-progress" max="100" aria-label="视频导出进度"></progress>
+        </article>
+        <div class="task-list" id="local-subtitle-tasks"></div>
+      </div>
     </section>
 
     <!-- 设置视图 -->
@@ -340,7 +386,7 @@
           </div>
           <hr class="set-divider" aria-hidden="true">
           <div class="set-row">
-            <span class="set-label set-label-wide"><svg class="ic"><use href="#i-github"/></svg>GitHub / Hugging Face 加速<i class="info" data-tip="GitHub 的发布文件、源码包和 raw 文件，以及 Hugging Face 公开模型、数据集的文件直链经公共加速站下载：新建时同时测试各加速站和原链接，选用最快的一个；下载出错时自动换站继续。带登录信息的请求不经过加速站。"></i></span>
+            <span class="set-label set-label-wide"><svg class="ic"><use href="#i-github"/></svg>GitHub / Hugging Face 加速<i class="info" data-tip="GitHub 的发布文件、源码包和 raw 文件，以及 Hugging Face 公开模型、数据集的文件直链经公共加速站下载：新建时同时测试各加速站和原链接，选用最快的一个；下载出错时自动换站继续。GitHub 发布文件持续低速时会重新测速，确认能续传后再换线。带登录信息的请求不经过加速站。"></i></span>
             <span class="set-path"></span>
             <button class="switch" id="sw-ghmirror" role="switch" aria-checked="false"></button>
           </div>
@@ -449,36 +495,91 @@
           </div>
         </div>
 
-        <div class="set-card">
-          <h2>浏览器扩展<i class="info" data-tip="以下功能可分别开关：接管浏览器下载、视频站悬停按钮、网盘工具栏按钮。右键链接也能直接投递；本程序未运行时浏览器照常下载。"></i></h2>
+        <div class="set-card" id="portable-tools-card" hidden>
+          <h2>便携版</h2>
+          <div class="set-row">
+            <span class="set-label"><svg class="ic"><use href="#i-install"/></svg>快捷方式</span>
+            <span class="set-path">添加到当前用户的桌面和开始菜单。</span>
+            <div class="set-actions"><button class="ghost" id="btn-portable-shortcuts">创建快捷方式</button></div>
+          </div>
+          <div class="set-row">
+            <span class="set-label"><svg class="ic"><use href="#i-trash"/></svg>卸载</span>
+            <span class="set-path">确认卸载后会关闭这份便携版。</span>
+            <div class="set-actions"><button class="ghost" id="btn-portable-uninstall">打开卸载程序</button></div>
+          </div>
+        </div>
 
-          <div class="set-row">
-            <span class="set-label"><svg class="ic"><use href="#i-install"/></svg>安装</span>
-            <span class="set-path">打开扩展管理页 → 开启「开发者模式」→ 点「加载解压缩的扩展」→ 选中扩展文件夹</span>
-            <div class="set-actions">
-              <button class="ghost" id="btn-ext-chrome">Chrome</button>
-              <button class="ghost" id="btn-ext-edge">Edge</button>
+        <div class="set-card" id="browser-extension-card">
+          <div class="extension-header">
+            <h2>浏览器扩展<i class="info" data-tip="以下功能可分别开关：接管浏览器下载、视频站悬停按钮、网盘工具栏按钮。右键链接也能直接投递；本程序未运行时浏览器照常下载。"></i></h2>
+            <button type="button" class="ghost" id="btn-ext-refresh">重新检查</button>
+          </div>
+          <p class="set-hint extension-intro"><strong>要使用全部下载功能，请安装扩展。</strong> 暂不安装也可以在闪电里手动添加链接。</p>
+          <div data-search-together>
+            <div class="extension-browser-options">
+              <div class="set-row extension-browser">
+                <div class="extension-browser-details">
+                  <span class="extension-browser-name">Chrome</span>
+                  <span class="set-path extension-state" id="ext-state-chrome" aria-live="polite">正在检查…</span>
+                </div>
+                <div class="set-actions"><button type="button" class="ghost" id="btn-ext-chrome" aria-label="复制 Chrome 扩展页地址">复制地址</button></div>
+              </div>
+              <div class="set-row extension-browser">
+                <div class="extension-browser-details">
+                  <span class="extension-browser-name">Edge</span>
+                  <span class="set-path extension-state" id="ext-state-edge" aria-live="polite">正在检查…</span>
+                </div>
+                <div class="set-actions"><button type="button" class="ghost" id="btn-ext-edge" aria-label="复制 Edge 扩展页地址">复制地址</button></div>
+              </div>
             </div>
-          </div>
-          <div class="set-row">
-            <span class="set-label"><svg class="ic"><use href="#i-ext"/></svg>扩展文件夹</span>
-            <span class="set-path" id="ext-dir">…</span>
-            <button class="circle sm" id="btn-ext-folder" aria-label="打开扩展文件夹" data-tip="打开扩展文件夹"><svg class="ic" aria-hidden="true"><use href="#i-folder-open"/></svg></button>
-          </div>
-          <div class="set-row">
-            <span class="set-label"><svg class="ic"><use href="#i-check"/></svg>连接状态</span>
-            <span class="set-path" id="ext-state">未激活</span>
-          </div>
-
-          <!-- 网盘直链走 Aria2 RPC：LinkSwift 这类油猴脚本把直链 + Cookie 推过来 -->
-          <hr class="set-divider" aria-hidden="true">
-          <div class="set-row">
-            <span class="set-label"><svg class="ic"><use href="#i-cloud"/></svg>网盘直链<i class="info" data-tip="在网盘网页登录后，选择文件并使用闪电扩展获取下载地址。百度网盘需要先在扩展设置中填写自己的 AppKey；文件夹请先打开，再选择其中的文件。&#10;&#10;支持批量下载、续传和多连接，实际速度取决于网络、网盘策略和账号权限。复制配置可供兼容 Aria2 RPC 的工具使用。"></i></span>
-            <span class="set-path" id="rpc-path">Aria2 RPC：127.0.0.1:6800/jsonrpc</span>
-            <div class="set-actions">
-              <button class="ghost" id="btn-copy-rpc" data-tip="复制闪电的连接地址和密钥，填入 LinkSwift 等脚本的 Aria2 RPC 配置。使用闪电扩展的网页按钮时无需配置。">复制脚本配置</button>
-              <button class="ghost" id="btn-linkswift" data-tip="通过闪电扩展打开网盘页面中 LinkSwift 的 Aria2 RPC 连接设置。">连接设置</button>
-            </div>
+            <details class="extension-install-guide" id="extension-install-guide">
+              <summary class="set-row extension-guide-toggle">
+                <span>安装指引</span>
+                <svg class="ic" aria-hidden="true"><use href="#i-chev"/></svg>
+              </summary>
+              <ol class="extension-steps" aria-label="浏览器扩展安装与固定步骤">
+                <li>
+                  <span class="extension-step-number" aria-hidden="true">1</span>
+                  <div class="extension-step-body">
+                    <h3 class="extension-step-title">打开常用浏览器的扩展管理页</h3>
+                    <p class="set-row extension-step-hint">选上方常用浏览器。有扩展时可直接打开；首次安装请复制地址，再粘贴到地址栏按 Enter。</p>
+                  </div>
+                </li>
+                <li>
+                  <span class="extension-step-number" aria-hidden="true">2</span>
+                  <div class="extension-step-body">
+                    <h3 class="extension-step-title">开启开发者模式</h3>
+                    <div class="set-row extension-locations">
+                      <span class="extension-location"><b>Chrome</b><strong>右上角</strong><span>「开发者模式」</span></span>
+                      <span class="extension-location"><b>Edge</b><strong>左下角</strong><span>「开发人员模式」</span></span>
+                    </div>
+                  </div>
+                </li>
+                <li>
+                  <span class="extension-step-number" aria-hidden="true">3</span>
+                  <div class="extension-step-body">
+                    <h3 class="extension-step-title">加载闪电的扩展文件夹</h3>
+                    <div class="set-row extension-instruction">
+                      <span class="set-path">Chrome 点「加载未打包的扩展程序」，Edge 点「加载解压缩的扩展」。选择下方的 BrowserExtension 文件夹。</span>
+                    </div>
+                    <div class="set-row extension-folder">
+                      <span class="set-path" id="ext-dir" aria-label="扩展文件夹">正在读取路径…</span>
+                      <div class="set-actions">
+                        <button class="ghost" id="btn-ext-folder" data-tip="在资源管理器中选中 BrowserExtension 文件夹，不进入内部">定位文件夹</button>
+                        <button class="ghost" id="btn-ext-copy" data-tip="在加载扩展的文件夹选择窗口里粘贴路径">复制路径</button>
+                      </div>
+                    </div>
+                  </div>
+                </li>
+                <li>
+                  <span class="extension-step-number" aria-hidden="true">4</span>
+                  <div class="extension-step-body extension-pin-step">
+                    <h3 class="extension-step-title">固定到扩展栏（推荐）</h3>
+                    <p class="extension-step-hint pin-guide"><span>点击浏览器地址栏右侧<svg class="pin-guide-icon" role="img" aria-label="扩展图标"><title>扩展图标</title><use href="#i-ext"/></svg></span><svg class="pin-guide-icon" aria-hidden="true"><use href="#i-pin-next"/></svg><span>找到<img class="pin-guide-logo" src="assets/logo.svg" alt="">闪电全能下载</span><svg class="pin-guide-icon" aria-hidden="true"><use href="#i-pin-next"/></svg><span>点击右侧<svg class="pin-guide-icon" role="img" aria-label="图钉"><title>图钉</title><use href="#i-pin"/></svg>固定</span></p>
+                  </div>
+                </li>
+              </ol>
+            </details>
           </div>
         </div>
 
@@ -491,10 +592,20 @@
           <p class="set-hint" id="cloud-settings-status" role="status" aria-live="polite"></p>
           <div id="cloud-settings-list"></div>
           <details class="cloud-more" id="cloud-settings-unsupported" hidden><summary>暂未支持的网盘</summary><div id="cloud-settings-unsupported-list"></div></details>
+          <!-- 网盘直链走 Aria2 RPC：LinkSwift 这类油猴脚本把直链 + Cookie 推过来 -->
+          <hr class="set-divider" aria-hidden="true">
+          <div class="set-row" id="cloud-direct-row">
+            <span class="set-label"><svg class="ic"><use href="#i-cloud"/></svg>网盘直链<i class="info" data-tip="百度网盘分享链接可直接粘贴到闪电，首次按提示授权。&#10;仅通过闪电扩展读取自己的百度网盘文件时，才需要在扩展里填 AppKey。&#10;LinkSwift 等脚本使用右侧连接设置。"></i></span>
+            <span class="set-path" id="rpc-path">正在读取本机地址…</span>
+            <div class="set-actions">
+              <button class="ghost" id="btn-copy-rpc" data-tip="复制闪电的连接地址和密钥，填入 LinkSwift 等脚本的 Aria2 RPC 配置。使用闪电扩展的网页按钮时无需配置。">复制脚本配置</button>
+              <button class="ghost" id="btn-linkswift" data-tip="通过闪电扩展打开网盘页面中 LinkSwift 的 Aria2 RPC 连接设置。">连接设置</button>
+            </div>
+          </div>
         </div>
 
         <div class="set-card">
-          <h2>视频工具与字幕<i class="info" data-tip="yt-dlp 负责视频解析，ffmpeg 负责合并音视频；缺失时首次使用会自动获取。字幕润色和翻译需要本机 Ollama。"></i></h2>
+          <h2 id="subtitle-tools-heading" tabindex="-1">视频工具与字幕<i class="info" data-tip="yt-dlp 负责视频解析，ffmpeg 负责合并音视频；缺失时首次使用会自动获取。字幕润色和翻译可使用本机 Ollama、llama.cpp 或第三方 AI 服务。"></i></h2>
           <div class="set-row">
             <span class="set-label"><svg class="ic"><use href="#i-play"/></svg>yt-dlp</span>
             <span class="set-path" id="tool-yt-dlp">正在检查…</span>
@@ -518,6 +629,45 @@
           </div>
           <hr class="set-divider" aria-hidden="true">
           <div class="set-row">
+            <span class="set-label"><svg class="ic" aria-hidden="true"><use href="#i-microphone"/></svg>本地语音转写<i class="info" id="whisper-purpose" data-tip-mark="!" data-tip="把音视频里的说话声转成原声字幕。模型装好后可离线转写。" role="img" tabindex="0" aria-label="把音视频里的说话声转成原声字幕。模型装好后可离线转写。"></i></span>
+            <div class="set-path">
+              <span id="whisper-state" class="subtitle-setting-status cloud-account-state" role="status" aria-atomic="true" data-state="pending">
+                <span id="whisper-state-icon" class="spin" aria-hidden="true"></span>
+                <span id="whisper-state-text" class="subtitle-setting-status-text">正在检查…</span>
+                <span id="whisper-percent" aria-hidden="true" hidden></span>
+              </span>
+              <div class="bar" id="whisper-progress" role="progressbar" aria-labelledby="whisper-state-text" hidden><i></i></div>
+            </div>
+            <button class="ghost set-action-button" id="whisper-install" type="button" aria-expanded="false" aria-controls="whisper-model-panel">选择模型</button>
+          </div>
+          <div id="whisper-model-panel" class="whisper-model-panel" hidden>
+            <div class="whisper-model-grid" role="group" aria-label="本地语音转写模型">
+              <button type="button" class="whisper-model-card" data-whisper-model="base" aria-pressed="true">
+                <span class="whisper-model-title"><strong>轻量版</strong><small>Base</small></span>
+                <span class="whisper-model-detail"><span>日常短视频</span><span data-model-size>148 MB</span></span>
+                <span class="whisper-model-mark" data-model-mark>默认</span>
+              </button>
+              <button type="button" class="whisper-model-card" data-whisper-model="small" aria-pressed="false">
+                <span class="whisper-model-title"><strong>均衡版</strong><small>Small</small></span>
+                <span class="whisper-model-detail"><span>兼顾速度和准确率</span><span data-model-size>488 MB</span></span>
+                <span class="whisper-model-mark" data-model-mark></span>
+              </button>
+              <button type="button" class="whisper-model-card" data-whisper-model="turbo" aria-pressed="false">
+                <span class="whisper-model-title"><strong>旗舰版</strong><small>Turbo</small></span>
+                <span class="whisper-model-detail"><span>适合访谈、术语</span><span data-model-size>574 MB</span></span>
+                <span class="whisper-model-mark" data-model-mark></span>
+              </button>
+            </div>
+            <div class="whisper-model-footer">
+              <span id="whisper-model-note" class="set-path" role="status"></span>
+              <div class="whisper-model-actions">
+                <button id="whisper-official" class="link" type="button" hidden>官方下载</button>
+                <button id="whisper-import" class="link" type="button" hidden>导入模型</button>
+                <button id="whisper-apply" class="primary set-action-button" type="button">下载安装</button>
+              </div>
+            </div>
+          </div>
+          <div class="set-row">
             <label class="set-label" for="subtitle-ai-provider"><svg class="ic" aria-hidden="true"><use href="#i-subtitle-service"/></svg>AI 字幕服务</label>
             <span class="set-path" id="subtitle-ai-local-note"></span>
             <span class="set-actions" id="subtitle-ai-local-actions"></span>
@@ -525,31 +675,31 @@
           </div>
           <div id="subtitle-ai-api" hidden>
             <div class="set-row" id="subtitle-ai-endpoint-row" hidden>
-              <label class="set-label" for="subtitle-ai-endpoint">服务地址</label>
+              <label class="set-label" for="subtitle-ai-endpoint"><svg class="ic" aria-hidden="true"><use href="#i-link"/></svg>服务地址</label>
               <input id="subtitle-ai-endpoint" class="field" type="url" placeholder="https://example.com/v1" autocomplete="off">
             </div>
-            <div class="set-row">
-              <label class="set-label" for="subtitle-ai-model-choice">模型</label>
+            <div class="set-row" id="subtitle-ai-api-model-row">
+              <label class="set-label" for="subtitle-ai-model-choice"><svg class="ic" aria-hidden="true"><use href="#i-chip"/></svg>模型</label>
               <span class="select-wrap subtitle-ai-model-select"><select id="subtitle-ai-model-choice" class="select" aria-label="字幕模型"></select></span>
-              <button class="ghost" id="subtitle-ai-refresh-models" type="button">刷新模型</button>
+              <button class="ghost set-action-button" id="subtitle-ai-refresh-models" type="button">刷新模型</button>
             </div>
             <div class="set-row" id="subtitle-ai-model-manual-row" hidden>
-              <label class="set-label" for="subtitle-ai-model">模型 ID</label>
+              <label class="set-label" for="subtitle-ai-model"><svg class="ic" aria-hidden="true"><use href="#i-chip"/></svg>模型 ID</label>
               <input id="subtitle-ai-model" class="field" placeholder="输入模型 ID" autocomplete="off">
             </div>
-            <div class="set-row">
-              <label class="set-label" for="subtitle-ai-key">API Key</label>
+            <div class="set-row" id="subtitle-ai-key-row">
+              <label class="set-label" for="subtitle-ai-key"><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg>API Key</label>
               <input id="subtitle-ai-key" class="field" type="password" autocomplete="new-password">
-              <button class="ghost" id="subtitle-ai-forget" type="button" hidden>清除密钥</button>
+              <button class="ghost set-action-button" id="subtitle-ai-forget" type="button" hidden>清除密钥</button>
             </div>
           </div>
           <div class="set-row" id="subtitle-ai-remote-footer" hidden>
             <span class="set-label"></span>
             <span class="set-path" id="subtitle-ai-remote-note">
               <span id="subtitle-ai-note" role="status"></span>
-              <span id="subtitle-ai-connection" class="cloud-account-state" role="status" aria-atomic="true" hidden>
+              <span id="subtitle-ai-connection" class="subtitle-setting-status cloud-account-state" role="status" aria-atomic="true" hidden>
                 <span aria-hidden="true" id="subtitle-ai-connection-icon"></span>
-                <span id="subtitle-ai-connection-text"></span>
+                <span id="subtitle-ai-connection-text" class="subtitle-setting-status-text"></span>
               </span>
             </span>
             <span class="set-actions" id="subtitle-ai-remote-actions">
@@ -558,12 +708,13 @@
             </span>
           </div>
           <div class="set-row" id="polish-model-row" hidden>
-            <span class="set-label"><svg class="ic" aria-hidden="true"><use href="#i-local-model"/></svg>本机 Ollama 模型</span>
-            <span class="set-path cloud-account-state" title="Ollama 已连接，选中的模型在本机模型列表中"><span class="cloud-status-dot ready" aria-hidden="true"></span>可用</span>
+            <label class="set-label" for="set-polish-model"><svg class="ic" aria-hidden="true"><use href="#i-local-model"/></svg>本机模型</label>
+            <span class="set-path"></span>
+            <span class="set-actions" id="subtitle-ai-local-model-actions"></span>
             <span class="select-wrap"><select id="set-polish-model" class="select"></select></span>
           </div>
           <div class="set-row" id="polish-row" hidden>
-            <span class="set-label"><svg class="ic"><use href="#i-doc"/></svg>润色字幕<i class="info" data-tip="可用本机模型或已配置的 AI 服务润色与翻译，原字幕可以恢复。使用第三方 API 时可能按用量计费"></i></span>
+            <span class="set-label"><svg class="ic" aria-hidden="true"><use href="#i-subtitle-polish"/></svg>润色字幕<i class="info" data-tip="可用本机模型或已配置的 AI 服务润色与翻译，原字幕可以恢复。使用第三方 API 时可能按用量计费"></i></span>
             <span class="set-path"></span>
             <button class="switch" id="sw-polish" role="switch" aria-checked="false"></button>
           </div>
@@ -625,7 +776,7 @@
           <div class="set-row">
             <span class="set-label"><svg class="ic"><use href="#i-bolt"/></svg>闪电全能下载</span>
             <span class="set-path"><span id="about-ver">—</span><span id="update-state" role="status" aria-live="polite"></span></span>
-            <div class="set-actions"><button class="ghost" id="btn-check-update" type="button">检查更新</button></div>
+            <div class="set-actions"><button class="ghost" id="btn-check-update" type="button">检查更新</button><button class="ghost" id="btn-update-history" type="button">更新记录</button></div>
           </div>
           <div class="set-row">
             <span class="set-label"><svg class="ic"><use href="#i-github"/></svg>GitHub 仓库</span>
@@ -706,16 +857,47 @@
       </div>
       <div class="set-row" id="cf-opt-row" hidden>
         <span class="set-label">内容</span>
-        <label class="modal-note" style="margin:0"><input type="checkbox" id="cf-subs"> 下载字幕</label>
         <label class="modal-note" id="cf-polish-wrap" style="margin:0" hidden><input type="checkbox" id="cf-polish"> <span id="cf-polish-label">润色字幕</span></label>
-        <span class="modal-note" id="cf-subs-state" role="status" aria-live="polite" style="margin:0" hidden></span>
+        <label class="modal-note" style="margin:0"><input type="checkbox" id="cf-video-only"> 仅视频</label>
         <label class="modal-note" style="margin:0"><input type="checkbox" id="cf-audio"> 仅音频</label>
+      </div>
+      <div class="set-row" id="cf-subtitle-plan" hidden>
+        <span class="set-label" id="cf-subtitle-plan-label">字幕</span>
+        <div class="cf-subtitle-plan-body">
+          <div class="cf-subtitle-plan-controls">
+            <div class="seg" id="cf-subtitle-plan-source" role="group" aria-labelledby="cf-subtitle-plan-label">
+              <button type="button" data-sub-source="none" class="on" aria-pressed="true">&#26080;</button>
+              <button type="button" data-sub-source="site" aria-pressed="false" data-focus-tip data-tip="只下载视频已有的字幕，不转写、不翻译。" aria-description="只下载视频已有的字幕，不转写、不翻译。">&#35270;&#39057;&#21407;&#23383;&#24149;</button>
+              <button type="button" data-sub-source="generate" aria-pressed="false" data-focus-tip data-tip="优先用与对白同语言的原字幕，没有就从音轨转写。翻译和校对使用当前连接的 AI。" aria-description="优先用与对白同语言的原字幕，没有就从音轨转写。翻译和校对使用当前连接的 AI。">&#29983;&#25104;&#23383;&#24149;</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="set-row" id="cf-subtitle-plan-language" hidden>
+        <span class="set-label" id="cf-subtitle-language-label">&#35821;&#35328;</span>
+        <div class="cf-subtitle-plan-body">
+          <div class="cf-subtitle-plan-controls">
+            <div class="seg" id="cf-subtitle-plan-presets" role="group" aria-labelledby="cf-subtitle-language-label">
+              <button type="button" data-sub-mode="chinese" aria-pressed="false">&#20013;&#25991;&#23383;&#24149;</button>
+              <button type="button" data-sub-mode="chineseenglish" aria-pressed="false">&#20013;&#33521;&#23383;&#24149;</button>
+            </div>
+            <div class="select-wrap cf-subtitle-plan-select">
+              <select class="select" id="cf-subtitle-plan-action" aria-label="字幕处理方式" disabled></select>
+            </div>
+          </div>
+          <span id="cf-subtitle-plan-note" class="toolbar-a11y-status"></span>
+          <div id="cf-subtitle-plan-advanced" hidden>
+            <div class="cf-subtitle-plan-options">
+              <label class="modal-note" data-tip="用当前连接的 AI 检查原文错字、漏字和断句，不等于翻译。"><input id="cf-subtitle-plan-review" type="checkbox" data-focus-tip data-tip="用当前连接的 AI 检查原文错字、漏字和断句，不等于翻译。" aria-description="用当前连接的 AI 检查原文错字、漏字和断句，不等于翻译。"> AI 校对原文</label>
+              <label class="modal-note" data-tip="跳过已有字幕，重新识别音轨里的对白。"><input id="cf-subtitle-plan-audio" type="checkbox" data-focus-tip data-tip="跳过已有字幕，重新识别音轨里的对白。" aria-description="跳过已有字幕，重新识别音轨里的对白。"> 始终从音轨转写</label>
+            </div>
+          </div>
+        </div>
       </div>
       <!-- 字幕语言：勾了「下载字幕」才出现。语义标签（zh/en/zh+en/all），
            下载前会先探测站点实际代码，每个语系只挑一个精确代码，避免一次落多个文件 -->
       <section class="cf-subtitles" id="cf-subtitles" aria-label="字幕设置" hidden>
-      <hr class="set-divider" aria-hidden="true">
-      <div class="cf-subtitle-heading">
+      <div class="cf-subtitle-heading" hidden>
         <h2 class="set-section-title"><button type="button" class="cf-fold-toggle" id="cf-subsettings-toggle" aria-label="展开字幕设置" aria-expanded="false" aria-controls="cf-subsettings-body">字幕设置</button><i class="info" id="cf-sub-hint" data-tip="下载后可在「已完成」中调整样式、保存预设。" hidden></i></h2>
         <div class="cf-sub-language-note" id="cf-sub-language-note" hidden>
           <span id="cf-sub-language-text" role="status" aria-live="polite"></span>
@@ -742,10 +924,12 @@
       </div>
       <!-- 字幕样式（只对 ASS）：简易 = 下面三行；预设 = 用「字幕样式」窗口里存的预设 -->
       <div class="set-row" id="cf-submode-row" hidden>
-        <span class="set-label cf-style-label">
-          <button type="button" class="cf-fold-toggle" id="cf-substyle-toggle" aria-label="折叠字幕样式选项" aria-expanded="true" aria-controls="cf-substyle-body">样式</button>
-          <span>样式</span>
-        </span>
+        <button type="button" class="cf-fold-toggle" id="cf-substyle-toggle"
+          aria-expanded="false" aria-controls="cf-substyle-body">&#23383;&#24149;&#26679;&#24335;</button>
+      </div>
+      <div id="cf-substyle-body" hidden>
+      <div class="set-row">
+        <span class="set-label">&#26041;&#24335;</span>
         <div class="seg" id="cf-submode">
           <button type="button" data-mode="simple" class="on">简易</button>
           <button type="button" data-mode="preset">预设</button>
@@ -753,8 +937,6 @@
         <div class="select-wrap cf-subpreset-wrap" id="cf-subpreset-wrap" hidden><select class="select" id="cf-subpreset"></select></div>
         <span class="cf-subpreset-empty" id="cf-subpreset-empty" hidden>还没有预设</span>
       </div>
-      <!-- 着色同样只对 ASS 有效：srt/vtt 是纯文本，没有颜色这个概念 -->
-      <div id="cf-substyle-body">
       <div class="set-row" id="cf-subcolor-row" hidden>
         <span class="set-label">着色</span>
         <div class="seg" id="cf-subcolor">
@@ -831,7 +1013,7 @@
     <button class="modal-x" id="choice-x" aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
     <h3 id="choice-title"></h3>
     <div class="modal-body">
-      <p class="choice-desc" id="choice-desc"></p>
+      <div class="choice-desc" id="choice-desc"></div>
     </div>
     <div class="modal-foot" id="choice-foot"></div>
   </div>

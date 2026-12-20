@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use tauri::Manager;
 
 /// 2026-11-13 本机实测可用（206 且实际出数据）的站。403、连不上、只回头不出数据的没收
 pub const MIRRORS: &[&str] = &[
@@ -281,16 +282,15 @@ fn cache() -> &'static Mutex<WinnerCache> {
 /// 挑最快的下载地址。`skip` 里的不测（换站时排除已经失败过的）；`want_size` 非 0 时大小必须一致。
 /// 返回 None 表示一个能用的都没有
 pub async fn pick(original: &str, headers: &[(String, String)], skip: &[String], want_size: u64) -> Option<String> {
-    pick_inner(original, headers, skip, want_size, None).await
+    pick_inner(original, headers, skip, want_size, None, client()?).await
 }
 
-async fn pick_inner(original: &str, headers: &[(String, String)], skip: &[String], want_size: u64, prepared: Option<&ResourceKey>) -> Option<String> {
+async fn pick_inner(original: &str, headers: &[(String, String)], skip: &[String], want_size: u64, prepared: Option<&ResourceKey>, c: reqwest::Client) -> Option<String> {
     let source = source(original)?;
     // HF 先只支持匿名公开下载，测速也不能把凭据发给第三方。
     if source == Source::HuggingFace && mirror_headers(headers).len() != headers.len() {
         return None;
     }
-    let c = client()?;
     let archive = source == Source::GitHub && is_archive(original);
     let mut cands: Vec<Option<&'static str>> = source.mirrors().iter().map(|m| Some(*m)).collect();
     cands.push(None);
@@ -399,7 +399,10 @@ pub fn prepare(url: &str, headers: &[(String, String)]) {
     }
     let headers = headers.to_vec();
     tauri::async_runtime::spawn(async move {
-        let winner = pick_inner(&key.0, &headers, &[], 0, Some(&key)).await;
+        let winner = match client() {
+            Some(c) => pick_inner(&key.0, &headers, &[], 0, Some(&key), c).await,
+            None => None,
+        };
         if let Some(entry) = cache().lock().unwrap().prepared.get_mut(&key) {
             entry.running = false;
             if winner.is_some() { entry.url = winner; }
@@ -470,8 +473,237 @@ pub async fn rescue(api: &crate::api::Api, tasks: &[crate::api::Task]) {
     }
 }
 
+
+const LOW_SPEED: u64 = 1 << 20;
+const SLOW_FOR: Duration = Duration::from_secs(45);
+const RETEST_AFTER: Duration = Duration::from_secs(300);
+const MIN_REMAINING: u64 = 20 << 20;
+const IDENTITY_BYTES: u64 = 32 * 1024;
+
+struct SlowTask {
+    url: String,
+    since: Option<Instant>,
+    last_test: Option<Instant>,
+}
+
+#[derive(Default)]
+struct LowSpeedState {
+    tasks: HashMap<String, SlowTask>,
+    testing: bool,
+}
+
+fn low_speed_state() -> &'static Mutex<LowSpeedState> {
+    static STATE: OnceLock<Mutex<LowSpeedState>> = OnceLock::new();
+    STATE.get_or_init(Default::default)
+}
+
+fn public_release(task: &crate::api::Task) -> Option<(&str, String, u64)> {
+    let request = task.meta.as_ref()?.req.as_ref()?;
+    let raw = &request.url;
+    let origin = original(raw);
+    let parsed = url::Url::parse(&origin).ok()?;
+    // Fixed public release URLs only. A moving "latest" alias or signed URL may
+    // point to bytes different from the ones already on disk.
+    if parsed.scheme() != "https"
+        || !matches!(parsed.host_str(), Some("github.com" | "www.github.com"))
+        || !parsed.path().contains("/releases/download/")
+        || !parsed.username().is_empty() || parsed.password().is_some()
+        || parsed.query().is_some() || parsed.fragment().is_some() || parsed.port().is_some()
+    {
+        return None;
+    }
+    let extra = &request.extra;
+    if !extra["method"].as_str().is_none_or(|method| method.eq_ignore_ascii_case("GET"))
+        || !extra["body"].as_str().is_none_or(str::is_empty)
+        || extra["header"].as_object().is_some_and(|headers| headers.iter().any(|(key, value)| {
+            if key.eq_ignore_ascii_case("referer") {
+                return !value.as_str().and_then(|s| url::Url::parse(s).ok()).is_some_and(|r| {
+                    r.scheme() == "https" && matches!(r.host_str(), Some("github.com" | "www.github.com"))
+                        && r.username().is_empty() && r.password().is_none()
+                        && r.query().is_none() && r.fragment().is_none()
+                });
+            }
+            !["user-agent", "accept", "accept-language", "accept-encoding"]
+                .iter().any(|safe| key.eq_ignore_ascii_case(safe))
+        }))
+    {
+        return None;
+    }
+    let progress = task.progress.as_ref()?;
+    (task.status == "running" && progress.downloaded >= SAMPLE_BYTES
+        && task.total().saturating_sub(progress.downloaded) >= MIN_REMAINING)
+        .then_some((raw.as_str(), origin, progress.speed))
+}
+
+fn slow_enough(speed: u64, duration: Duration) -> bool {
+    speed < LOW_SPEED && duration >= SLOW_FOR
+}
+
+pub(crate) fn material_gain(current: u64, measured: u64) -> bool {
+    measured >= current.saturating_add(256 << 10) && measured >= current.saturating_mul(135) / 100
+}
+
+/// FFmpeg uses the same measured route picker as updates, without queueing a task.
+pub(crate) async fn pick_component_mirror(origin: &str, size: u64) -> Option<(String,u64)> {
+    if !origin.starts_with("https://") || !is_supported_file(origin) { return None; }
+    let c = reqwest::Client::builder().no_proxy().connect_timeout(PROBE_TIMEOUT)
+        .user_agent(crate::settings::user_agent()).build().ok()?;
+    let url = pick_inner(origin, &[], &[origin.to_owned()], size, None, c.clone()).await?;
+    split(&url).filter(|(_, source)| source == origin)?;
+    let speed=sample(&c,&url,&[],SAMPLE_TIME).await as u64;
+    (speed>0).then_some((url,speed))
+}
+
+/// 更新器只传官方生成的公开安装包链接，不传鉴权头、不创建普通下载任务。
+#[cfg(not(feature = "nas"))]
+pub(crate) async fn pick_update_mirror(origin: &str, size: u64) -> Option<(String, u64)> {
+    let c = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(PROBE_TIMEOUT)
+        .user_agent(crate::settings::user_agent())
+        .redirect(reqwest::redirect::Policy::custom(crate::update::update_download_redirect))
+        .build().ok()?;
+    let url = pick_inner(origin, &[], &[origin.to_owned()], size, None, c.clone()).await?;
+    // pick 在只有一个候选时不会测速度。这里确认该站确实能传输安装包数据。
+    let speed = sample(&c, &url, &[], SAMPLE_TIME).await as u64;
+    Some((url, speed))
+}
+
+/// 内置公开组件使用与普通下载相同的测速器，不把下载任务、账号或授权头带入选站。
+pub(crate) fn public_component_backup(origin: &str, size: u64) -> Option<String> {
+    if !origin.starts_with("https://") || !is_supported_file(origin) {
+        return None;
+    }
+    let skip = [origin.to_owned()];
+    let alternate = tauri::async_runtime::block_on(pick(origin, &[], &skip, size))?;
+    split(&alternate).filter(|(_, source)| source == origin)?;
+    Some(alternate)
+}
+
+/// Called by the existing task watcher. Only one bounded benchmark runs at a
+/// time; the normal list poll and downloading connections do not wait for it.
+pub fn check_slow_downloads(app: &tauri::AppHandle, api: &crate::api::Api, tasks: &[crate::api::Task], limited: bool) {
+    let mut state = low_speed_state().lock().unwrap();
+    state.tasks.retain(|id, _| tasks.iter().any(|t| &t.id == id));
+    if limited {
+        for observation in state.tasks.values_mut() {
+            observation.since = None;
+        }
+        return;
+    }
+    let now = Instant::now();
+    let mut selected = None;
+    let can_test = !state.testing;
+    for task in tasks {
+        let Some((current, origin, speed)) = public_release(task) else {
+            if let Some(entry) = state.tasks.get_mut(&task.id) { entry.since = None; }
+            continue;
+        };
+        let entry = state.tasks.entry(task.id.clone()).or_insert_with(|| SlowTask {
+            url: current.to_owned(), since: None, last_test: None,
+        });
+        if entry.url != current {
+            entry.url = current.to_owned();
+            entry.since = None;
+        }
+        if speed >= LOW_SPEED {
+            entry.since = None;
+            continue;
+        }
+        let since = *entry.since.get_or_insert(now);
+        if can_test && selected.is_none() && slow_enough(speed, now.duration_since(since))
+            && entry.last_test.is_none_or(|last| now.duration_since(last) >= RETEST_AFTER)
+        {
+            entry.last_test = Some(now);
+            selected = Some((task.clone(), current.to_owned(), origin, speed));
+        }
+    }
+    let Some((task, current, origin, speed)) = selected else { return };
+    state.testing = true;
+    drop(state);
+    let (app, api) = (app.clone(), api.clone());
+    tauri::async_runtime::spawn(async move {
+        retest_slow_task(&app, &api, &task, &current, &origin, speed).await;
+        low_speed_state().lock().unwrap().testing = false;
+    });
+}
+
+async fn exact_range(client: &reqwest::Client, url: &str, start: u64, length: u64, total: u64) -> Option<Vec<u8>> {
+    let end = start + length - 1;
+    let mut response = client.get(url)
+        .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .timeout(Duration::from_secs(8))
+        .send().await.ok()?;
+    let expected = format!("bytes {start}-{end}/{total}");
+    if response.status() != reqwest::StatusCode::PARTIAL_CONTENT
+        || response.headers().get(reqwest::header::CONTENT_RANGE)?.to_str().ok()? != expected
+    {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(length as usize);
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > length as usize { return None; }
+        bytes.extend_from_slice(&chunk);
+    }
+    (bytes.len() == length as usize).then_some(bytes)
+}
+
+async fn sample_pair(client: &reqwest::Client, url: &str, offset: u64, length: u64, size: u64) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (client2, url2) = (client.clone(), url.to_owned());
+    let second = tauri::async_runtime::spawn(async move {
+        exact_range(&client2, &url2, offset, length, size).await
+    });
+    let first = exact_range(client, url, 0, length, size).await;
+    let second = second.await.ok().flatten();
+    Some((first?, second?))
+}
+
+async fn retest_slow_task(app: &tauri::AppHandle, api: &crate::api::Api, task: &crate::api::Task, current: &str, origin: &str, speed: u64) {
+    let tried = switched().lock().unwrap().get(&task.id).cloned().unwrap_or_default();
+    if tried.len() >= MAX_SWITCHES { return; }
+    let mut skip = tried;
+    skip.push(current.to_owned());
+    let size = task.total();
+    let Some(next) = pick(origin, &[], &skip, size).await else { return };
+    let Some(client) = client() else { return };
+    let start = Instant::now();
+    let offset = size / 2;
+    // Test parallel throughput and compare two sample ranges against the
+    // current source. The size check alone would also accept unrelated files.
+    let Some((first, second)) = sample_pair(&client, &next, offset, SAMPLE_BYTES, size).await else { return };
+    let measured = ((2 * SAMPLE_BYTES) as f64 / start.elapsed().as_secs_f64().max(0.001)) as u64;
+    if !material_gain(speed, measured) { return; }
+    let Some((old_first, old_second)) = sample_pair(&client, current, offset, IDENTITY_BYTES, size).await else { return };
+    if !first.starts_with(&old_first) || !second.starts_with(&old_second) { return; }
+    let Ok(tasks) = api.list_tasks().await else { return };
+    let Some(latest) = tasks.iter().find(|item| item.id == task.id) else { return; };
+    let Some((url, _, live_speed)) = public_release(latest) else { return; };
+    if url != current || latest.total() != size || live_speed >= LOW_SPEED || !material_gain(live_speed, measured) { return; }
+    let enabled = {
+        let state = app.state::<crate::AppState>();
+        let settings = state.settings.lock().unwrap();
+        settings.github_mirror && settings.download_limit == 0
+    };
+    if enabled && api.switch_running_http(&task.id, current, &next, size).await.is_ok()
+        && api.list_tasks().await.is_ok_and(|tasks| tasks.iter().any(|t| t.id == task.id && t.meta.as_ref().and_then(|m| m.req.as_ref()).is_some_and(|r| r.url == next)))
+    {
+        switched().lock().unwrap().entry(task.id.clone()).or_default().push(current.to_owned());
+        note(&format!("GitHub 低速换线，任务 {}，测速 {} KB/s，分段保留", task.id, measured / 1024));
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn low_speed_retest_requires_sustained_slowness_and_material_gain() {
+        assert!(!slow_enough(100, Duration::from_secs(44)));
+        assert!(!slow_enough(LOW_SPEED, SLOW_FOR));
+        assert!(slow_enough(LOW_SPEED - 1, SLOW_FOR));
+        assert!(!material_gain(900_000, 1_040_000));
+        assert!(material_gain(400_000, 800_000));
+    }
+
     use super::*;
 
     #[test]
@@ -613,7 +845,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("shandian-hf-test-{}", rand::random::<u64>()));
         std::fs::create_dir_all(&root).unwrap();
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let engine = std::env::var("SHANDIAN_ENGINE").unwrap_or_else(|_| "C:/ShandianBuild/gopeed-shandian-amd64.exe".into());
+        let engine = std::env::var("SHANDIAN_ENGINE").expect("set SHANDIAN_ENGINE to the local test engine");
         let child = std::process::Command::new(engine)
             .args(["-A", "127.0.0.1", "-P", &port.to_string(), "-T", "hf-isolated-test", "-d"])
             .arg(&root).arg("-c").arg(root.join("config.json"))

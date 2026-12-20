@@ -1,6 +1,7 @@
 // 链接识别与分类。移植自 Mac 版 Sources/Shandian/Links.swift，规则逐条对齐。
 // 纯逻辑，不碰网络和文件系统（除了判断本地 .torrent 文件是否存在）。
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -61,6 +62,9 @@ pub fn canonical_url(link: &str) -> String {
     let Ok(u) = url::Url::parse(link) else {
         return link.to_string();
     };
+    if let Some(video) = douyin_video_id(&u) {
+        return format!("douyin:{video}");
+    }
     let host = u.host_str().unwrap_or("").to_ascii_lowercase();
     let host = host.strip_prefix("www.").or(host.strip_prefix("m.")).unwrap_or(&host).to_string();
     let seg: Vec<&str> = u.path().split('/').filter(|x| !x.is_empty()).collect();
@@ -110,18 +114,18 @@ pub fn canonical_url(link: &str) -> String {
 mod channel_identity_tests {
     #[test]
     fn clipboard_share_links_are_not_ignored() {
-        for link in ["https://weixin.qq.com/sph/Exampled80","https://pan.quark.cn/s/Example9e8e6#/list/share","https://drive.uc.cn/s/Example81d8c0?public=1#/list/share","https://pan.baidu.com/s/1Examplea5a8a0000000000#list/path=%2F","https://www.alipan.com/s/Examplec45f/folder/abc","https://www.123pan.cn/s/test","https://share.123865.com/123pan/test","https://cloud.189.cn/web/share?code=test","https://yun.139.com/link/w/test","https://pan.xunlei.com/s/test","https://www.guangyapan.com/s/test"] {
+        for link in ["https://weixin.qq.com/sph/wechat_fixture_clipboard","https://pan.quark.cn/s/ExampleQuark#/list/share","https://drive.uc.cn/s/ExampleUC?public=1#/list/share","https://pan.baidu.com/s/1ExampleClipboard#list/path=%2F","https://www.alipan.com/s/ExampleAli/folder/abc","https://www.123pan.cn/s/test","https://share.123865.com/123pan/test","https://cloud.189.cn/web/share?code=test","https://yun.139.com/link/w/test","https://pan.xunlei.com/s/test","https://www.guangyapan.com/s/test"] {
             assert!(super::worth_popup(link,&[]),"{link}");
         }
         assert!(!super::worth_popup("https://pan.quark.cn.evil.example/s/123",&[]));
     }
     #[test]
     fn share_preview_and_tracking_variants_are_the_same_video() {
-        let original = super::canonical_url("https://weixin.qq.com/sph/Example3f3");
-        for link in ["https://channels.weixin.qq.com/finder-preview/pages/sph?id=Example3f3", "http://weixin.qq.com/sph/Example3f3/?from=share"] {
+        let original = super::canonical_url("https://weixin.qq.com/sph/wechat_fixture_a");
+        for link in ["https://channels.weixin.qq.com/finder-preview/pages/sph?id=wechat_fixture_a", "http://weixin.qq.com/sph/wechat_fixture_a/?from=share"] {
             assert_eq!(super::canonical_url(link),original);
         }
-        assert_ne!(super::canonical_url("https://weixin.qq.com/sph/Examplee6aae"),original);
+        assert_ne!(super::canonical_url("https://weixin.qq.com/sph/wechat_fixture_b"),original);
     }
 }
 
@@ -217,6 +221,65 @@ pub fn video_collection(link: &str, requested: bool) -> Option<CollectionSite> {
     is_bili.then_some(CollectionSite::Bilibili)
 }
 
+fn is_douyin_web_url(url: &Url) -> bool {
+    url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+        && url.port().is_none()
+}
+
+pub(crate) fn douyin_short_url(link: &str) -> Option<Url> {
+    let url = Url::parse(link.trim()).ok()?;
+    if !is_douyin_web_url(&url) || url.host_str() != Some("v.douyin.com") {
+        return None;
+    }
+    let token = url.path().strip_prefix('/')?.trim_end_matches('/');
+    (matches!(token.len(), 3..=32) && token.bytes().all(|byte| byte.is_ascii_alphanumeric()
+        || matches!(byte, b'-' | b'_'))).then_some(url)
+}
+
+fn douyin_video_id(url: &Url) -> Option<Cow<'_, str>> {
+    if !is_douyin_web_url(url) { return None; }
+    let valid_id = |id: &str| matches!(id.len(), 1..=24) && id.bytes().all(|byte| byte.is_ascii_digit());
+    let prefix = match url.host_str()? {
+        "douyin.com" | "www.douyin.com" | "m.douyin.com" => {
+            if matches!(url.path(), "/jingxuan" | "/jingxuan/") {
+                let mut selected = url.query_pairs().filter(|(key, _)| key == "modal_id");
+                let (_, id) = selected.next()?;
+                return (selected.next().is_none() && valid_id(&id)).then_some(id);
+            }
+            "/video/"
+        }
+        "iesdouyin.com" | "www.iesdouyin.com" => "/share/video/",
+        _ => return None,
+    };
+    let id = url.path().strip_prefix(prefix)?.trim_end_matches('/');
+    valid_id(id).then_some(Cow::Borrowed(id))
+}
+
+pub(crate) fn douyin_video_page_url(link: &str) -> Option<String> {
+    let url = Url::parse(link.trim()).ok()?;
+    Some(format!("https://www.douyin.com/video/{}", douyin_video_id(&url)?))
+}
+
+/// 从抖音复制的整段分享文案中取名称；裸链接不会猜标题。
+pub(crate) fn douyin_share_title(text: &str, link: &str) -> Option<String> {
+    if douyin_short_url(link).is_none() && douyin_video_page_url(link).is_none() {
+        return None;
+    }
+    let before = text.split_once(link)?.0;
+    let (author, caption) = before.rsplit_once("的作品】")?;
+    if !author.rsplit_once("看看【").is_some_and(|(_, user)| !user.is_empty()
+        && user.chars().count() <= 120 && !user.contains(['\n', '】'])) {
+        return None;
+    }
+    let caption = caption.trim();
+    if caption.is_empty() || caption.contains("://") || caption.chars().count() > 300 {
+        return None;
+    }
+    let plain = caption.split(['#', '＃']).next()?.trim();
+    let visible = if plain.is_empty() { caption } else { plain };
+    Some(visible.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect())
+}
+
 /// 视频站上这个地址是不是一个视频。路径规则确定的站才判断，其余（快手、微博、西瓜）只看域名
 fn is_video_page(host: &str, url: &Url) -> bool {
     let on = |d: &str| host == d || host.ends_with(&format!(".{d}"));
@@ -258,6 +321,9 @@ fn is_video_page(host: &str, url: &Url) -> bool {
     }
     if on("bilibili.com") {
         return path.starts_with("/video/") || path.starts_with("/bangumi/play/") || path.starts_with("/list/") || path.starts_with("/medialist/play/");
+    }
+    if host == "v.douyin.com" {
+        return douyin_short_url(url.as_str()).is_some();
     }
     if on("douyin.com") {
         return path.starts_with("/video/") || path.starts_with("/note/") || url.query_pairs().any(|(k, _)| k == "modal_id" || k == "vid");
@@ -335,6 +401,9 @@ impl LinkKind {
         {
             return None;
         }
+        if matches!(host.as_str(), "iesdouyin.com" | "www.iesdouyin.com") {
+            return douyin_video_id(&url).map(|_| Self::VideoSite);
+        }
         if VIDEO_HOSTS
             .iter()
             .any(|h| host == *h || host.ends_with(&format!(".{h}")))
@@ -390,9 +459,39 @@ pub fn extract(text: &str) -> Vec<String> {
             if !seen.insert(link) {
                 return None;
             }
-            Some(crate::baidu::with_pasted_code(link, &text[m.end()..]).unwrap_or_else(|| link.into()))
+            Some(crate::baidu::with_pasted_code(link, &text[m.end()..])
+                .or_else(|| cloud_share_with_code(link, &text[m.end()..])).unwrap_or_else(|| link.into()))
         })
         .collect()
+}
+
+pub(crate) fn cloud_share_url(raw: &str) -> Option<Url> {
+    let url = Url::parse(raw.trim()).ok()?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.port().is_some()
+        || !matches!(url.host_str(), Some("pan.quark.cn" | "www.alipan.com" | "www.aliyundrive.com" | "alipan.com" | "aliyundrive.com")) {
+        return None;
+    }
+    let id = url.path().strip_prefix("/s/")?.split('/').next()?;
+    (!id.is_empty() && id.len() <= 100 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+        .then_some(url)
+}
+
+pub(crate) fn cloud_share_key(url: &Url) -> String {
+    let provider = if url.host_str() == Some("pan.quark.cn") { "quark" } else { "ali" };
+    let id = url.path().strip_prefix("/s/").unwrap_or("").split('/').next().unwrap_or("");
+    format!("cloud-share:{provider}:{id}")
+}
+
+fn cloud_share_with_code(link: &str, tail: &str) -> Option<String> {
+    static CODE: OnceLock<Regex> = OnceLock::new();
+    let mut url = cloud_share_url(link)?;
+    if !url.query_pairs().any(|(key, value)| matches!(key.as_ref(), "pwd" | "password") && !value.is_empty()) {
+        let pattern = CODE.get_or_init(|| Regex::new(r"^[\s，,。；;、）)】\]]*(?:提取码|提取密码|访问码|密码)\s*[:：=]?\s*([a-zA-Z0-9]{4,12})(?:[^a-zA-Z0-9]|$)").unwrap());
+        if let Some(code) = pattern.captures(tail).and_then(|m| m.get(1)) {
+            url.query_pairs_mut().append_pair("pwd", code.as_str());
+        }
+    }
+    Some(url.into())
 }
 
 /// 复制后是否值得弹浮窗：磁力、ed2k、种子、视频网站一律弹；
@@ -434,6 +533,75 @@ pub fn worth_popup(link: &str, pan_hosts: &[&str]) -> bool {
         .and_then(|name| name.rsplit_once('.').map(|(_, e)| e.to_lowercase()))
         .unwrap_or_default();
     FILE_EXTENSIONS.contains(&ext.as_str())
+}
+
+#[cfg(test)]
+#[test]
+fn douyin_share_text_uses_only_the_short_link() {
+    let text = "7.64 复制打开抖音，看看【示例作者的作品】标题 # 示例 https://v.douyin.com/ExampleVid9/ 01/14 测试文字。";
+    assert_eq!(extract(text), ["https://v.douyin.com/ExampleVid9/"]);
+    let shared = "1.23 复制打开抖音，看看【测试作者的作品】合成的测试标题 # 示例 https://v.douyin.com/ExampleShare9/ 01/01 TEST:/";
+    let url = "https://v.douyin.com/ExampleShare9/";
+    assert_eq!(extract(shared), [url]);
+    assert_eq!(douyin_share_title(shared, url).as_deref(), Some("合成的测试标题"));
+    assert!(worth_popup(&extract(text)[0], &[]));
+    for other in [
+        "https://v.douyin.com/",
+        "https://v.douyin.com/a/b/",
+        "https://v.douyin.com.example.invalid/ExampleVid9/",
+        "https://example.invalid@v.douyin.com/ExampleVid9/",
+        "https://v.douyin.com:8443/ExampleVid9/",
+    ] {
+        assert!(douyin_short_url(other).is_none(), "{other}");
+        assert!(!worth_popup(other, &[]), "{other}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn douyin_share_title_preserves_the_caption_without_inventing_one() {
+    let link = "https://v.douyin.com/ExampleVid9/";
+    let copy = format!("7.64 复制打开抖音，看看【示例作者的作品】这是一条真实标题！# 示例 {link} 01/14 测试");
+    assert_eq!(douyin_share_title(&copy, link).as_deref(), Some("这是一条真实标题！"));
+    assert_eq!(douyin_share_title(&format!("看看【作者的作品】 #短剧 #推荐 {link}"), link).as_deref(), Some("#短剧 #推荐"));
+    assert_eq!(douyin_share_title(link, link), None);
+    assert_eq!(douyin_share_title(&format!("看看【作者的作品】短剧 {link} https://v.douyin.com/DemoLinkA/"), "https://v.douyin.com/DemoLinkB/"), None);
+}
+
+#[cfg(test)]
+#[test]
+fn douyin_mobile_redirect_and_desktop_page_have_the_same_identity() {
+    let mobile = "https://www.iesdouyin.com/share/video/1000000000000000001/?source=fixture";
+    let desktop = "https://www.douyin.com/video/1000000000000000001";
+    for featured in [
+        "https://www.douyin.com/jingxuan?modal_id=1000000000000000001&source=fixture#top",
+        "https://m.douyin.com/jingxuan/?source=fixture&modal_id=%31000000000000000001",
+    ] {
+        assert_eq!(douyin_video_page_url(featured).as_deref(), Some(desktop));
+        assert_eq!(canonical_url(featured), canonical_url(desktop));
+        assert_eq!(LinkKind::of(featured), Some(LinkKind::VideoSite));
+    }
+    assert_eq!(douyin_video_page_url(mobile).as_deref(), Some(desktop));
+    assert_eq!(LinkKind::of(mobile), Some(LinkKind::VideoSite));
+    assert_eq!(canonical_url(mobile), canonical_url(desktop));
+    assert_ne!(canonical_url(desktop), canonical_url("https://www.douyin.com/video/1000000000000000002"));
+    for other in [
+        "http://www.iesdouyin.com/share/video/1001/",
+        "https://www.iesdouyin.com.evil.invalid/share/video/1001/",
+        "https://www.iesdouyin.com/other/video/1001/",
+        "https://www.douyin.com/video/1001/comment",
+        "https://www.douyin.com/video/not-a-number",
+        "https://www.douyin.com/jingxuan",
+        "https://www.douyin.com/jingxuan?modal_id=1&modal_id=2",
+        "https://www.douyin.com/jingxuan?modal_id=https%3A%2F%2Fexample.invalid",
+        "https://www.douyin.com/jingxuan?modal_id=123%2F456",
+        "https://www.douyin.com.evil.invalid/jingxuan?modal_id=1",
+        "https://www.douyin.com/home?modal_id=1",
+        "https://www.douyin.com/jingxuan?vid=1",
+        "https://www.iesdouyin.com/jingxuan?modal_id=1",
+    ] {
+        assert!(douyin_video_page_url(other).is_none(), "{other}");
+    }
 }
 
 #[cfg(test)]

@@ -37,8 +37,13 @@
     // 新片场：类名是编译出来的，按按钮文字找这一排；样式照抄同排按钮。站点自己有「下载」，这里写全名区分
     { host: /(^|\.)xinpianchang\.com$/, path: /^\/a\d+/, where: "append", label: "闪电下载", copyNeighbor: true,
       find: () => [...document.querySelectorAll("button")].find((x) => x.offsetParent && x.innerText.trim() === "创作"), row: 5 },
-    // 抖音：右侧竖排，放在分享下面。信息流里有好几屏，只放当前屏；data-e2e 比类名稳定。只加按钮，不碰页面请求
+    // 抖音有横排详情页和竖排信息流。详情页里可能同时留着不显示的旧分享节点。
     { host: /(^|\.)douyin\.com$/, path: /./, column: true,
+      detailShare: () => /^\/video\/\d+\/?$/.test(location.pathname) &&
+        [...document.querySelectorAll('[data-e2e="video-share-icon-container"]')].find((e) => {
+          const r = e.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility === "visible";
+        }),
       find: () => [...document.querySelectorAll('[data-e2e="video-player-share"]')].find((e) => {
         const r = e.getBoundingClientRect();
         return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight;
@@ -207,18 +212,23 @@
     if (audioOnly) return;
     mountNativeDownloads();
     const old = document.getElementById(INLINE_ID);
-    const site = INLINE_SITES.find((s) => s.host.test(location.hostname) && s.path.test(location.pathname));
-    if (!old || !enabled || !site) document.getElementById(INLINE_COLLECTION_GROUP_ID)?.remove();
-    if (!enabled || !site) return old?.remove();
-    const near = site.find?.();
+    const baseSite = INLINE_SITES.find((s) => s.host.test(location.hostname) && s.path.test(location.pathname));
+    if (!old || !enabled || !baseSite) document.getElementById(INLINE_COLLECTION_GROUP_ID)?.remove();
+    if (!enabled || !baseSite) return old?.remove();
+    const detailShare = baseSite.detailShare?.();
+    const site = detailShare ? { ...baseSite, column: false } : baseSite;
+    const near = detailShare || site.find?.();
     let columnAnchor = null;
-    if (site.column && near) {
+    if (detailShare) {
+      if (old?.previousElementSibling === detailShare) return;
+      old?.remove();
+    } else if (site.column && near) {
       // 分享按钮外面可能包了几层，往上找到竖排的直接子元素
       columnAnchor = near;
       while (columnAnchor.parentElement && columnAnchor.parentElement.childElementCount < 3) columnAnchor = columnAnchor.parentElement;
       if (old?.previousElementSibling === columnAnchor) return;
       old?.remove();
-    } else if (site.column) return;
+    } else if (site.column) return old?.remove();
     else if (old?.isConnected) {
       if (!inlineCollectionGroup(old)) {
         if (site.collection) styleCollectionToolbar(old, old.parentElement);
@@ -300,7 +310,8 @@
       b.title = text;
       setTimeout(() => { label.textContent = b._shCollectionLabel || site.label || "闪电下载"; }, 2500);
     });
-    if (site.column) columnAnchor.after(b);
+    if (detailShare) detailShare.after(b);
+    else if (site.column) columnAnchor.after(b);
     else if (site.where === "prepend") bar.prepend(b);
     else bar.append(b);
     syncInlineCollection(b, site);
@@ -482,6 +493,10 @@
       if (!audioOnly && el.tagName === "VIDEO" && !inlineShown()) {
         if (isPixabayVideoBanner(el)) continue;
         if (isVjshi) {
+          if (/^\/watch\/\d+\.html$/.test(location.pathname) && !el.closest(".video-card__item")) {
+            const main = document.querySelector("video[data-track-play]");
+            if (main?.tagName === "VIDEO" && main !== el) continue;
+          }
           const url = el.currentSrc || el.src || el.querySelector("source[src]")?.src;
           if (!/^https?:\/\//i.test(url || "")) continue;
           if (location.pathname === "/" && /^https?:\/\/mp4\.vjshi\.com\/carousel\//i.test(url)) continue;
@@ -525,6 +540,18 @@
     return true;
   }
 
+  function fixedUiBottom(video, x, y) {
+    for (const el of document.elementsFromPoint(x, y)) {
+      if (el === host) continue;
+      if (el === video || video.contains(el)) return 0;
+      for (let node = el; node && !node.contains(video); node = node.parentElement) {
+        const position = getComputedStyle(node).position;
+        if (position === "fixed" || position === "sticky") return node.getBoundingClientRect().bottom;
+      }
+    }
+    return 0;
+  }
+
   function place(el, audio = false) {
     const r = el.getBoundingClientRect();
     // 检测到视频时统一放在画面右上角，链接入口仍靠近链接。
@@ -537,6 +564,17 @@
     } else if (el.tagName === "VIDEO") {
       top = Math.max(4, r.top) + 8;
       left = r.right - SIZE - 8;
+      // Keep the action below pinned navigation, inside this video.
+      const middleX = Math.max(4, Math.min(left + SIZE / 2, innerWidth - 4));
+      for (let step = 0; step < 4 && top + SIZE <= Math.min(r.bottom, innerHeight); step++) {
+        const edge = fixedUiBottom(el, middleX, top + SIZE / 2);
+        if (!edge) break;
+        top = Math.max(top + 4, edge + 4);
+      }
+      if (top + SIZE > Math.min(r.bottom, innerHeight) || fixedUiBottom(el, middleX, top + SIZE / 2)) {
+        button.style.display = "none";
+        return;
+      }
     } else {
       top = r.top - SIZE - GAP;
       left = r.left;
@@ -666,13 +704,21 @@
     return {url,title,kind:/\/videos\//.test(new URL(url).pathname)?"Pixabay视频 · 原站选画质":"Pixabay音频",resolve:true};
   }
   function pixabayTitle(row) { return pixabayItem(row)?.title || ""; }
-  function loadAigeiMenu(native) {
-    native.dispatchEvent(new MouseEvent("mouseover",{bubbles:true,view:window,relatedTarget:null}));
+  async function downloadAigeiPreview(button, row) {
+    if (button.disabled) return;
+    button.disabled = true;
+    nativeFeedback(button,"正在准备本条试听…",true);
+    try {
+      const result = await chrome.runtime.sendMessage({type:"downloadAigeiPreview",cardId:row.id});
+      nativeFeedback(button,result?.ok ? "已交给闪电：试听音源" : result?.error || "未找到试听音源，请刷新页面后重试");
+    } catch (_) {
+      nativeFeedback(button,"扩展连接已失效，刷新原网页后再试");
+    } finally { button.disabled = false; }
   }
   const nativeButtons = new Map();
   let pendingSiteNativeClick=null;
   function trySiteFlowNativeClick(){
-    const pending=pendingSiteNativeClick;if(!pending)return;
+    const pending=pendingSiteNativeClick;if(!isPixabay || !pending)return;
     const canonical=value=>{try{const u=new URL(value,location.href);return u.origin+u.pathname.replace(/\/$/,'')}catch(_){return ''}};
     if(canonical(location.href)!==canonical(pending.itemHref))return;
     const candidates=[...document.querySelectorAll('button,a,[role="button"]')].filter(el=>!el.closest('.shandian-site-download') && el.getClientRects().length && !el.disabled);
@@ -715,7 +761,7 @@
         if(r.width>180 && r.height>40 && row.querySelector('audio,video,canvas,[class*="wave"],a[href*="/item/"],a[href*="/music/"],a[href*="/sound-effects/"],a[href*="/videos/"]')){found=true;break;}
       }
       if(!found)continue;
-      const b=document.createElement("button");b.type="button";b.className="shandian-site-download";b.title="通过网站下载并交给闪电";b.setAttribute("aria-label","闪电下载");
+      const b=document.createElement("button");b.type="button";b.className="shandian-site-download";b.title=isAigei?"下载这条音效的试听版（单条）":"通过网站下载并交给闪电";b.setAttribute("aria-label",isAigei?"闪电下载 · 试听音源":"闪电下载");
       b._shandianNative=native;b._shandianItemRow=row;
       b.innerHTML=`<img src="${LOGO}" alt="" style="width:20px;height:20px;border-radius:4px"><span>闪电下载</span>`;
       b.style.cssText="display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;vertical-align:middle;margin:0 0 0 8px;padding:0 9px;height:32px;border:1px solid currentColor;border-radius:7px;background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer;white-space:nowrap;box-sizing:border-box";
@@ -732,11 +778,11 @@
       b.addEventListener("mouseleave",()=>{b.style.filter="";b.style.background="transparent";});
       b.addEventListener("click",async event=>{
         event.preventDefault();event.stopPropagation();if(b.disabled)return;
-        if(isAigei && b.dataset.shandianRequest && !b.dataset.shandianBatchFormat){loadAigeiMenu(native);native.click();return;}
+        if(isAigei){await downloadAigeiPreview(b,row);return;}
         clearInterval(b._shandianKeepAlive);
         b.disabled=true;if(!b._shandianBatchResolve)nativeFeedback(b,"正在准备下载…",true);const requestId=crypto.randomUUID();b.dataset.shandianRequest=requestId;
         try {
-          const name=isAigei ? row.querySelector('.title-name')?.textContent?.trim() || "" : pixabayTitle(row);
+          const name=pixabayTitle(row);
           let readyTimer;
           const reply=await Promise.race([
             chrome.runtime.sendMessage({type:"siteDownload",requestId,name,itemHref:isPixabay?pixabayItem(row)?.url:'',collectOnly:b.dataset.shandianCollectOnly==="true",batchId:b.dataset.shandianCollectOnly==="true"?siteBatchJob?.id:null}).finally(()=>clearTimeout(readyTimer)),
@@ -751,7 +797,7 @@
           }
           const batchFormat=b.dataset.shandianBatchFormat;
           b.querySelector("span").textContent=reply.flowUrl?'等待原站准备':batchFormat?"正在自动选格式":"等待原站操作";
-          if(!reply.flowUrl)nativeFeedback(b,batchFormat?"正在自动选择 "+batchFormat.toUpperCase()+"…":isAigei?"请在原站选择下载格式":"请按原站提示选择画质或下载",!!batchFormat || !!reply.flowUrl);
+          if(!reply.flowUrl)nativeFeedback(b,batchFormat?"正在自动选择 "+batchFormat.toUpperCase()+"…":"请按原站提示选择画质或下载",!!batchFormat || !!reply.flowUrl);
           const heartbeat=setInterval(()=>{
             if(!b.isConnected || b.dataset.shandianRequest!==requestId){clearInterval(heartbeat);return;}
             chrome.runtime.sendMessage({type:"siteDownloadKeepAlive",requestId}).then(r=>{if(!r?.ok)clearInterval(heartbeat);}).catch(()=>clearInterval(heartbeat));
@@ -762,14 +808,8 @@
             publishSiteBatch();
             return;
           }
-          if(isAigei)loadAigeiMenu(native);
           if(!batchFormat || !native.closest('.dropdown')?.querySelector('.dropdown-menu [item-down-type]'))native.click();
           setTimeout(()=>{clearInterval(heartbeat);if(b.isConnected && b.dataset.shandianRequest===requestId){delete b.dataset.shandianRequest;b.disabled=false;b.querySelector("span").textContent="闪电下载";nativeFeedback(b,"网站尚未开始下载，可重试；仍无反应请刷新页面");}},120000);
-          if(isAigei){
-            b.disabled=false;
-            const format=b.dataset.shandianBatchFormat;
-            if(format)await selectAigeiBatchFormat(native,b,row,requestId,format);
-          }
 
         } catch (error) {if(b._shandianBatchResolve){b._shandianBatchResolve({error:error.message});return;}clearInterval(b._shandianKeepAlive);delete b.dataset.shandianRequest;b.disabled=false;b.querySelector("span").textContent="获取失败";nativeFeedback(b,/[\u4e00-\u9fff]/.test(error?.message || "")?error.message:"扩展连接已失效，请刷新页面后重试");}
       });
@@ -891,51 +931,9 @@
     updateSiteBatchCard();
     return chrome.runtime.sendMessage({type:'siteBatchProgress',batch:siteBatchSnapshot(siteBatchJob)}).catch(()=>{});
   }
-  function aigeiFormatOption(menu,format) {
-    const options=[...(menu?.querySelectorAll('[item-down-type]') || [])];
-    return options.find(a=>(a.querySelector?.('.td-format')?.textContent || '').trim().toLowerCase()===format)
-      || options.find(a=>!a.querySelector?.('.td-format') && a.getAttribute('item-down-type')===(format==='wav'?'item_audio':'item_audio_mp3'));
-  }
-  async function selectAigeiBatchFormat(native,b,row,requestId,format) {
-    const deadline=Date.now()+15000;
-    while(b.isConnected && b.dataset.shandianRequest===requestId && Date.now()<deadline){
-      const menu=native.closest('.dropdown')?.querySelector('.dropdown-menu');
-      if(menu?.querySelector('[item-down-type]')){
-        const status=aigeiFormatState(row,format);
-        if(status.blocked){
-          if(siteBatchJob)siteBatchJob.lastError=status.blockedReason;
-          nativeFeedback(b,status.blockedReason);
-          chrome.runtime.sendMessage({type:"siteBatchProgress",key:"aigei:"+native.getAttribute('itemid'),format,reason:status.blockedReason}).catch(()=>{});
-          b._shandianBatchResolve?.({blocked:true,error:status.blockedReason});return;
-        }
-        const option=aigeiFormatOption(menu,format);
-        if(option){nativeFeedback(b,"正在获取 "+format.toUpperCase()+"…",true);option.click();return;}
-      }
-      await new Promise(r=>setTimeout(r,100));
-    }
-    if(b.dataset.shandianRequest===requestId){nativeFeedback(b,"格式菜单未加载，请刷新页面后重试");b._shandianBatchResolve?.(null);}
-  }
-  function aigeiFormatState(row,format) {
-    const menu=row.querySelector('.dropdown-menu'),text=menu?.innerText || "";
-    const options=[...(menu?.querySelectorAll('[item-down-type]') || [])];
-    const option=aigeiFormatOption(menu,format);
-    let reason="";
-    if(option){
-      const info=option.textContent || "";
-      if(/购买授权/.test(info))reason="需购买授权";
-      else if(/(?:需|仅限|开通).*(?:VIP|会员)|(?:VIP|会员)专享/i.test(info))reason="需 VIP";
-    }else if(menu && options.length && format==='wav' && /购买授权/.test(text))reason="需购买授权";
-    else if(menu && options.length)reason="不提供 "+format.toUpperCase()+" 格式";
-    return {blocked:!!reason,blockedReason:reason};
-  }
   function siteCatalogItem(native,b) {
-    const row=b._shandianItemRow || b._shandianHoverRow;if(!row)return null;
-    if(!isPixabay){
-      const id=native.getAttribute("itemid"),title=row.querySelector('.title-name')?.textContent?.trim();
-      if(!id || !title)return null;
-      return {url:"aigei:"+id,title,kind:"爱给",resolve:true,formats:{mp3:aigeiFormatState(row,"mp3"),wav:aigeiFormatState(row,"wav")}};
-    }
-    return pixabayItem(row);
+    const row=b._shandianItemRow || b._shandianHoverRow;
+    return isPixabay && row ? pixabayItem(row) : null;
   }
   async function runSiteBatch(items,format,batchId) {
     siteBatchJob?.card?.close();
