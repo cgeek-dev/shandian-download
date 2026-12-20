@@ -997,6 +997,50 @@ function taskKind(t) {
   return (t.kind || "") + (String(t.id).startsWith("xl:") ? " · 迅雷" : "");
 }
 
+function downloadedSubtitleProofread(task) {
+  if (task?.status !== "done" || task.collectionFiles || task.missing || task.fileState === "offline"
+      || isPolishing(task) || isFetchingTaskSubtitles(task)) return null;
+  const record = task.subtitleProofread;
+  if (record) {
+    const skipped = Number(record.skipped);
+    if (!Number.isSafeInteger(skipped) || skipped < 1) return null;
+    const details = Array.isArray(record.details) ? record.details : [];
+    return {skipped, details, canRetry: record.canRetry === true && details.length > 0};
+  }
+  const result = subtitleTaskResult(task);
+  if (result?.kind !== "partial") return null;
+  const skipped = Number(/(\d+)\s*条未完成(?:原文)?校对/.exec(result.detail)?.[1]);
+  return Number.isSafeInteger(skipped) && skipped > 0 ? {skipped, details:[], canRetry:false} : null;
+}
+
+function downloadedSubtitleReview(task) {
+  if (task?.status !== "done" || task.collectionFiles || task.missing || task.fileState === "offline"
+      || isPolishing(task) || isFetchingTaskSubtitles(task)) return null;
+  const record = task.subtitleReview;
+  const skipped = Number(record?.skipped ?? /(\d+)\s*条未完成(?:译文)?复审/.exec(subtitleTaskResult(task)?.detail || "")?.[1]);
+  return Number.isSafeInteger(skipped) && skipped > 0 ? {skipped, canRead:record?.canRead === true} : null;
+}
+
+function downloadedSubtitleDetailAction(task) {
+  if (downloadedSubtitleProofread(task)) return "proofread-details";
+  if (downloadedSubtitleReview(task)) return "review-details";
+  return "";
+}
+
+function downloadedSubtitleReviewLink(task, inDrawer = false) {
+  return '<button class="' + (inDrawer ? "" : "sub-val ") + 'subtitle-proofread-link" type="button" data-subtitle-action="review-details" data-task-id="' + escapeHtml(task.id) + '" data-tip="查看仍沿用初译的字幕时间点和原因" data-focus-tip>复审详情</button>';
+}
+
+function downloadedSubtitleProofreadLink(task, inDrawer = false) {
+  return `<button class="${inDrawer ? "" : "sub-val "}subtitle-proofread-link" type="button" data-subtitle-action="proofread-details" data-task-id="${escapeHtml(task.id)}" data-tip="查看沿用原文的字幕时间点和原因" data-focus-tip>校对详情</button>`;
+}
+
+function taskSubStatusHtml(task, view) {
+  return view.proofreadLink === "review-details" ? downloadedSubtitleReviewLink(task)
+    : view.proofreadLink ? downloadedSubtitleProofreadLink(task)
+    : `<div class="sub-val" data-mode="${view.subSpin ? "spin" : "text"}"${view.subTip ? ` data-tip="${escapeHtml(view.subTip)}"` : ""}>${taskStatusHtml(view.subVal, view.subSpin)}</div>`;
+}
+
 function rowHtml(t) {
   const v = rowVals(t);
   const q = state.query.trim().toLowerCase();
@@ -1041,7 +1085,7 @@ function rowHtml(t) {
       <div class="task-acts"><span class="task-subtitle-acts">${renderCompletedSubtitleActions(t)}</span>${!t.creating && canPlay(t) ? `<button class="circle sm" data-act="play" title="${t.status === "done" ? "播放" : "边下边播"}"><svg class="ic"><use href="#i-play"/></svg></button>` : ""}${actBtn}</div>
       <div class="task-right${v.mainSpin && !v.mainVal ? " spinning" : ""}"${v.transferPending ? " data-transfer-pending" : ""}${v.subtitleFailed ? " data-subtitle-failed" : ""}>
         <div class="main-val" data-mode="${v.mainSpin ? "spin" : "text"}">${taskStatusHtml(v.mainVal, v.mainSpin)}</div>
-        <div class="sub-val" data-mode="${v.subSpin ? "spin" : "text"}"${v.subTip ? ` data-tip="${escapeHtml(v.subTip)}"` : ""}>${taskStatusHtml(v.subVal, v.subSpin)}</div>
+        ${taskSubStatusHtml(t, v)}
       </div>
     </div>
     ${isErr
@@ -1279,6 +1323,7 @@ function rowVals(t) {
   let mainVal = STATUS[t.status] || t.status;
   let subVal = "";
   let subTip = "";
+  const proofreadLink = !subtitle && !subtitleResult?.error ? downloadedSubtitleDetailAction(t) : "";
   if (run) {
     // 合并、处理字幕时没有速度可报，直接说在干什么（否则看着像卡死）
     const videoTask = t.protocol === "video" || String(t.id).startsWith("v:");
@@ -1343,7 +1388,7 @@ function rowVals(t) {
   const sizeText = t.status === "done"
     ? bytes(total || done)
     : `${bytes(done || (isBt(t) && barHigh[t.id]?.done) || 0)}${total && !sizeUnknown ? " / " + bytes(total) : ""}`;
-  return { pct, indet, name, subsText: t.subs && subtitleState(t).label ? `${t.subs} · ${subtitleState(t).label}` : t.subs || subtitleState(t).label, mainVal, mainSpin, subSpin, subVal, subTip, transferPending: !!pending, subtitleFailed: !!subtitleResult?.error, sizeText, timeText: fmtTime(t.created), resText: t.resolution || "" };
+  return { pct, indet, name, subsText: t.subs && subtitleState(t).label ? `${t.subs} · ${subtitleState(t).label}` : t.subs || subtitleState(t).label, mainVal, mainSpin, subSpin, subVal, subTip, proofreadLink, transferPending: !!pending, subtitleFailed: !!subtitleResult?.error, sizeText, timeText: fmtTime(t.created), resText: t.resolution || "" };
 }
 
 /// 缩略图缓存：id -> data URI。
@@ -2268,9 +2313,15 @@ function updateRow(row, t) {
   updateTaskStatus(row.querySelector(".main-val"), v.mainVal, v.mainSpin);
   const sub = row.querySelector(".sub-val");
   if (sub) {
-    updateTaskStatus(sub, v.subVal, v.subSpin);
-    if (v.subTip) sub.dataset.tip = v.subTip;
-    else delete sub.dataset.tip;
+    if ((sub.dataset.subtitleAction || "") !== v.proofreadLink) {
+      const focused = document.activeElement === sub;
+      sub.outerHTML = taskSubStatusHtml(t, v);
+      if (focused) (row.querySelector('button.sub-val') || row).focus({preventScroll:true});
+    } else if (!v.proofreadLink) {
+      updateTaskStatus(sub, v.subVal, v.subSpin);
+      if (v.subTip) sub.dataset.tip = v.subTip;
+      else delete sub.dataset.tip;
+    }
   }
   const errEl = row.querySelector(".err-text");
   if (errEl) {
@@ -4849,7 +4900,10 @@ function drawFilesRows() {
     const task = members?.get(f.taskId);
     const subtitleActions = collection && canOpen && task ? renderCompletedSubtitleActions(task, true) : "";
     const subtitleControls = collection && task?.status === "done" ? renderSubtitleControls(task, true, !!subtitleActions) : "";
-    const subtitleStatus = subtitleControls ? `<span class="fd-file-note task-meta subtitle-controls">${subtitleControls}</span>` : "";
+    const detailAction = collection && canOpen ? downloadedSubtitleDetailAction(task) : "";
+    const proofread = detailAction === "proofread-details" ? downloadedSubtitleProofreadLink(task, true)
+      : detailAction ? downloadedSubtitleReviewLink(task, true) : "";
+    const subtitleStatus = subtitleControls || proofread ? `<span class="fd-file-note task-meta subtitle-controls">${subtitleControls}${proofread}</span>` : "";
     const selected = drawerFileSelection.has(drawerFileKey(f));
     const checked = locked ? selected : f.selected;
     const type = typeOfName(f.name);
@@ -9078,7 +9132,7 @@ function discardLocalSubtitleReview(key, output) {
   if (key && output && invoke) void invoke("discard_local_subtitle_review",{key,output}).catch(()=>{});
 }
 
-async function showLocalSubtitleReview(job) {
+async function showLocalSubtitleReview(job, download = null) {
   if (!localSubtitleReviewCount(job)) return;
   const reasons = {
     request:"未收到可用的模型回复", replyFormat:"回复格式或条目编号无法核对",
@@ -9098,15 +9152,22 @@ async function showLocalSubtitleReview(job) {
   let rows=[];
   let message="";
   let editing=null;
+  const busyKey=download ? "download:" + job.id : job.id;
+  const canModify=()=>!!(download
+    ? downloadedSubtitleReview(findSubtitleTask(job.id))?.canRead
+    : job.reviewKey && job.output && job.status==="done" && canRemoveLocalSubtitle(job));
   const render=()=>{
     body.replaceChildren();
     const count=localSubtitleReviewCount(job);
     const summary=document.createElement("p");
     summary.textContent=count ? "字幕已生成，"+count+" 条仍沿用初译。" : "没有待处理的条目。";
     body.append(summary);
+    if (download && downloadedSubtitleProofread(findSubtitleTask(job.id))) {
+      appendSubtitleDetailSwitch(body, "原文校对详情", "proofread", localSubtitleReviewing.has(busyKey));
+    }
     if (!rows.length && count && !message) {
       const note=document.createElement("p");
-      note.textContent=job.reviewKey ? "未找到本机明细。" : "这次任务没有保存逐条记录，无法定位或只重试这几句。";
+      note.textContent=(download?.canRead || job.reviewKey) ? "未找到本机明细。" : "这次任务没有保存逐条记录，无法定位或只重试这几句。";
       body.append(note);
     }
     const addRetry=(label,number,container)=>{
@@ -9114,11 +9175,11 @@ async function showLocalSubtitleReview(job) {
       b.className="ghost";
       b.type="button";
       b.textContent=label;
-      b.disabled=localSubtitleReviewing.has(job.id);
+      b.disabled=localSubtitleReviewing.has(busyKey);
       b.addEventListener("click",()=>void retry(number));
       container.append(b);
     };
-    const canRetry=!!job.reviewKey && !!job.output && job.status==="done" && canRemoveLocalSubtitle(job);
+    const canRetry=canModify();
     if (rows.length && canRetry && !editing) addRetry(rows.length>24?"重试前 24 条":"重试未通过的句子",null,body);
     if (rows.length) {
       const list=document.createElement("ul");
@@ -9140,7 +9201,7 @@ async function showLocalSubtitleReview(job) {
         if (editing?.number===cue.number) {
           const form=document.createElement("form");
           form.className="subtitle-review-edit";
-          const busy=localSubtitleReviewing.has(job.id);
+          const busy=localSubtitleReviewing.has(busyKey);
           const field=(name,key)=>{
             const label=document.createElement("label");
             label.textContent=name;
@@ -9198,38 +9259,55 @@ async function showLocalSubtitleReview(job) {
       }
       body.append(list);
     }
-    status.textContent=localSubtitleReviewing.has(job.id) ? (editing?"正在保存校正…":"正在复审所选句子…") : message;
+    status.textContent=localSubtitleReviewing.has(busyKey) ? (editing?"正在保存校正…":"正在复审所选句子…") : message;
   };
   const retry=number=>apply("retry_local_subtitle_review",{number},false);
   const apply=async(command,fields,manual)=>{
-    if (!job.reviewKey || !job.output || !canRemoveLocalSubtitle(job)) return;
+    if (!invoke || !canModify() || localSubtitleReviewing.has(busyKey)) return;
     const key=job.reviewKey, output=job.output;
-    localSubtitleReviewing.add(job.id);
+    localSubtitleReviewing.add(busyKey);
     message="";
     render();
     try {
-      const result=await invoke(command,{key,output,...fields});
+      const result=download
+        ? await invoke(manual ? "edit_download_subtitle_review" : "retry_download_subtitle_review",{id:job.id,...fields})
+        : await invoke(command,{key,output,...fields});
       rows=Array.isArray(result.rows)?result.rows:[];
       job.reviewSkipped=rows.length;
-      job.reviewKey=result.key || undefined;
-      job.detail=localSubtitleCompletedDetail(job);
+      if (!download) {
+        job.reviewKey=result.key || undefined;
+        job.detail=localSubtitleCompletedDetail(job);
+      }
       if (manual) {
         editing=null;
         message="已保存校正。";
       } else message=result.passed ? "本次有 "+result.passed+" 条通过复审。" : "本次没有通过的条目，已保留初译。";
-      saveLocalSubtitleTasks();
+      if (download) await refreshTasks();
+      else saveLocalSubtitleTasks();
     } catch (error) { message=String(error?.message || error); }
     finally {
-      localSubtitleReviewing.delete(job.id);
+      localSubtitleReviewing.delete(busyKey);
       render();
     }
   };
-  if (job.reviewKey && job.output) {
-    try { rows=await invoke("local_subtitle_review_details",{key:job.reviewKey,output:job.output}) || []; }
+  if (download ? download.canRead : job.reviewKey && job.output) {
+    try {
+      const result=download
+        ? await invoke("download_subtitle_review_details",{id:job.id})
+        : await invoke("local_subtitle_review_details",{key:job.reviewKey,output:job.output});
+      rows=Array.isArray(result) ? result : [];
+    }
     catch (error) { message=String(error?.message || error); }
   }
   render();
-  await askChoice({title:"译文复审详情",scrollContent:content,buttons:[{label:"关闭",value:true,primary:true}]});
+  const choice=await askChoice({title:"译文复审详情",scrollContent:content,buttons:[{label:"关闭",value:true,primary:true}]});
+  if (download) {
+    if (choice==="proofread") {
+      const task=findSubtitleTask(job.id);
+      if (downloadedSubtitleProofread(task)) return showDownloadedSubtitleProofread(task, download.anchor, download);
+    }
+    return restoreDownloadedSubtitleFocus(job.id, download);
+  }
   $("local-subtitle-tasks").querySelector('[data-subtitle-job="' + cssEscape(job.id) + '"] [data-local-subtitle="review-details"]')
     ?.focus({preventScroll:true});
 }
@@ -9241,8 +9319,52 @@ function subtitleProofreadTime(time) {
 }
 
 
-async function showLocalSubtitleProofread(job) {
+function appendSubtitleDetailSwitch(body, label, choice, disabled) {
+  const button=document.createElement("button");
+  button.className="ghost";
+  button.type="button";
+  button.textContent=label;
+  button.disabled=disabled;
+  button.addEventListener("click",()=>closeChoice?.(choice));
+  body.append(button);
+}
+
+function downloadedSubtitleDialogOrigin(anchor) {
+  const panel = anchor?.closest("#files-list, #task-list");
+  const inDrawer = panel?.id === "files-list";
+  return {anchor, panel, collectionId:inDrawer ? filesPanelId : null,
+    fileIndex:inDrawer ? anchor.closest("[data-open-file]")?.dataset.openFile : null};
+}
+
+function restoreDownloadedSubtitleFocus(id, origin) {
+  const {anchor, collectionId, fileIndex} = origin;
+  if (collectionId && collectionId !== filesPanelId) return;
+  const panel = origin.panel || $("task-list");
+  const role = `[data-subtitle-action$="-details"][data-task-id="${cssEscape(id)}"]`;
+  const row = fileIndex != null ? `[data-open-file="${cssEscape(fileIndex)}"]` : `.task[data-id="${cssEscape(id)}"]`;
+  (anchor?.isConnected ? anchor : panel.querySelector(role) || panel.querySelector(row))?.focus({preventScroll:true});
+}
+
+function showDownloadedSubtitleReview(task, anchor, origin = null) {
+  const record=downloadedSubtitleReview(task);
+  if (!record) return;
+  return showLocalSubtitleReview({id:task.id,status:"done",reviewSkipped:record.skipped},
+    {...(origin || downloadedSubtitleDialogOrigin(anchor)),canRead:record.canRead});
+}
+
+function showDownloadedSubtitleProofread(task, anchor, origin = null) {
+  const record = downloadedSubtitleProofread(task);
+  if (!record) return;
+  const job = {id:task.id, status:"done", proofreadSkipped:record.skipped, proofreadDetails:record.details};
+  return showLocalSubtitleProofread(job,
+    {...(origin || downloadedSubtitleDialogOrigin(anchor)),canRetry:record.canRetry});
+}
+
+async function showLocalSubtitleProofread(job, download = null) {
   if (!localSubtitleProofreadCount(job)) return;
+  const canRetry = () => download
+    ? download.canRetry && downloadedSubtitleProofread(findSubtitleTask(job.id))?.canRetry
+    : job.output && job.status === "done" && canRemoveLocalSubtitle(job);
   const reasons = {
     noResponse: "未收到可用的模型回复",
     invalidReply: "旧记录：模型回复格式或条目编号不符",
@@ -9270,17 +9392,11 @@ async function showLocalSubtitleProofread(job) {
     const note=document.createElement("p");
     note.textContent=count ? "字幕已生成。"+count+" 条未完成原文校对，已沿用原文。" : "原文校对已完成。";
     body.append(note);
-    if (localSubtitleReviewCount(job)) {
-      const other=document.createElement("button");
-      other.className="ghost";
-      other.type="button";
-      other.textContent="译文复审详情";
-      other.disabled=busy;
-      other.addEventListener("click",()=>closeChoice?.("translation"));
-      body.append(other);
+    if (download ? downloadedSubtitleReview(findSubtitleTask(job.id)) : localSubtitleReviewCount(job)) {
+      appendSubtitleDetailSwitch(body, "译文复审详情", "translation", busy);
     }
     const details=Array.isArray(job.proofreadDetails) ? job.proofreadDetails : [];
-    const hasSource=!!job.proofreadKey || LOCAL_SUBTITLE_PAIRS[job.mode]?.includes("original");
+    const hasSource=download ? download.canRetry : !!job.proofreadKey || LOCAL_SUBTITLE_PAIRS[job.mode]?.includes("original");
     if (details.length) {
       const list=document.createElement("ul");
       for (const row of details) {
@@ -9290,7 +9406,7 @@ async function showLocalSubtitleProofread(job) {
         const label=""+subtitleProofreadTime(row.startMs)+" – "+subtitleProofreadTime(row.endMs);
         item.append(time,document.createElement("br"),cue+" · "+(reasons[row.reason] || "未完成校对"));
         time.textContent=label;
-        if (hasSource && job.output && job.status==="done") {
+        if (hasSource && (download ? canRetry() : job.output && job.status==="done")) {
           const actions=document.createElement("div");
           actions.className="subtitle-review-actions";
           const button=document.createElement("button");
@@ -9298,7 +9414,7 @@ async function showLocalSubtitleProofread(job) {
           button.type="button";
           const size=row.last-row.first+1;
           button.textContent=size===1 ? "重试这条" : size>20 ? "重试前 20 条" : "重试这 "+size+" 条";
-          button.disabled=busy || !canRemoveLocalSubtitle(job);
+          button.disabled=busy || !canRetry();
           button.addEventListener("click",()=>void retry(row));
           actions.append(button);
           item.append(actions);
@@ -9308,7 +9424,7 @@ async function showLocalSubtitleProofread(job) {
       body.append(list);
       if (!hasSource) {
         const note=document.createElement("p");
-        note.textContent="旧任务未留存原文，无法单独重试这一段。";
+        note.textContent=download ? "没有可用于局部重试的原文记录。" : "旧任务未留存原文，无法单独重试这一段。";
         body.append(note);
       }
     } else if (count) {
@@ -9320,27 +9436,30 @@ async function showLocalSubtitleProofread(job) {
     status.hidden=!status.textContent;
   };
   const retry=async(row)=>{
-    if (!job.output || !invoke || !canRemoveLocalSubtitle(job) || !job.proofreadDetails?.includes(row)) return;
+    if (!invoke || !canRetry() || !job.proofreadDetails?.includes(row) || localSubtitleReviewing.has(job.id)) return;
     const key=job.proofreadKey, output=job.output;
     localSubtitleReviewing.add(job.id);
     message="";
     render();
     try {
-      const result=await invoke("retry_local_subtitle_proofread",{
-        output,video:job.video,action:job.mode,key:key||null,reviewKey:job.reviewKey||null,range:row,
-      });
+      const result=download
+        ? await invoke("retry_download_subtitle_proofread",{id:job.id,range:row})
+        : await invoke("retry_local_subtitle_proofread",{
+            output,video:job.video,action:job.mode,key:key||null,reviewKey:job.reviewKey||null,range:row,
+          });
       const details=job.proofreadDetails.flatMap(item=>item===row ? result.details : [item]);
       job.proofreadDetails=details;
       job.proofreadSkipped=details.reduce((count, item)=>count+item.last-item.first+1,0);
-      if (!details.length) {
+      if (!download && !details.length) {
         delete job.proofreadKey;
         discardLocalSubtitleProofread(key,output);
         job.detail=(job.detail || "").replace(/，部分原文未经校对，已保留/g,"");
       }
       message=result.passed ? result.passed+" 条通过"+(result.changed ? "，更新 "+result.changed+" 条字幕。" : "，原文无需改动。")
         : "本次没有通过的条目，字幕保持原样。";
-      if (result.changed && localSubtitleJobIsVideo(job)) message+=" 若已导出视频，请重新导出。";
-      saveLocalSubtitleTasks();
+      if (result.changed && (download || localSubtitleJobIsVideo(job))) message+=" 若已导出视频，请重新导出。";
+      if (download) await refreshTasks();
+      else saveLocalSubtitleTasks();
     } catch(error) { message=String(error?.message || error); }
     finally {
       localSubtitleReviewing.delete(job.id);
@@ -9349,6 +9468,13 @@ async function showLocalSubtitleProofread(job) {
   };
   render();
   const choice=await askChoice({title:"原文校对详情",scrollContent:content,buttons:[{label:"关闭",value:true,primary:true}]});
+  if (download) {
+    if (choice==="translation") {
+      const task=findSubtitleTask(job.id);
+      if (downloadedSubtitleReview(task)) return showDownloadedSubtitleReview(task, download.anchor, download);
+    }
+    return restoreDownloadedSubtitleFocus(job.id, download);
+  }
   if (choice==="translation") return showLocalSubtitleReview(job);
   const row=$("local-subtitle-tasks").querySelector('[data-subtitle-job="'+cssEscape(job.id)+'"]');
   row?.querySelector('[data-local-subtitle="proofread-details"]')?.focus({preventScroll:true});
@@ -10680,6 +10806,8 @@ document.addEventListener("click", (event) => {
   const task = findSubtitleTask(control.dataset.taskId);
   if (!task) return;
   const action = control.dataset.subtitleAction;
+  if (action === "proofread-details") return showDownloadedSubtitleProofread(task, control);
+  if (action === "review-details") return showDownloadedSubtitleReview(task, control);
   if (["style","export","choose-generate"].includes(action)) {
     if (control.closest("#files-list")) {
       const file = drawerFileAt(control);

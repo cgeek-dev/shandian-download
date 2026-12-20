@@ -448,7 +448,7 @@ impl SubtitleAction {
 }
 
 impl VideoJob {
-    fn processing_subtitles(&self) -> bool {
+    pub(crate) fn processing_subtitles(&self) -> bool {
         [SubtitleAction::Polish, SubtitleAction::Translate, SubtitleAction::Generate, SubtitleAction::Original]
             .into_iter()
             .any(|action| self.polish.starts_with(action.progress()))
@@ -855,6 +855,9 @@ impl Videos {
                         request.source_language, request.proofread, request.force_transcribe, request.save_copy, active, &progress)
                         .map(|output| {
                             let skips = (output.review_skipped, output.proofread_skipped);
+                            if active() {
+                                crate::download_proofread::save(&me.local,&format!("v:{id}"),&video,action,&output);
+                            }
                             if export_window.is_some() { generated = Some(output); }
                             skips
                         })
@@ -879,6 +882,7 @@ impl Videos {
                 };
                 let text = match result {
                     Ok((review_skipped, proofread_skipped)) => {
+                        if !standalone { crate::download_proofread::forget(&me.local,&format!("v:{id}")); }
                         if !standalone && action == SubtitleAction::ChineseEnglish {
                             progress("正在写入字幕…");
                             embed_sub(&video, &bin);
@@ -1241,6 +1245,7 @@ impl Videos {
         let video = PathBuf::from(&job.file_path);
         let sub = crate::polish::find_sub(&video).ok_or("没找到字幕")?;
         crate::polish::restore(&sub)?;
+        crate::download_proofread::forget(&self.local,&format!("v:{id}"));
         embed_sub(&video, bin_dir);
         self.patch(id, |j| {
             j.polish.clear();
@@ -2221,6 +2226,7 @@ impl Videos {
             kill_tree(&mut c);
         }
         self.jobs.lock().unwrap().retain(|j| j.id != id);
+        crate::download_proofread::forget(&self.local,&format!("v:{id}"));
         self.save();
         self.pump();
         // 这条任务的日志用不上了，留着只会越积越多

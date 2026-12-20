@@ -98,6 +98,10 @@ pub struct Task {
     pub polish: Option<String>,
     #[serde(default, skip_deserializing)]
     pub polished: bool,
+    #[serde(default, skip_deserializing, rename = "subtitleProofread", skip_serializing_if = "Option::is_none")]
+    pub(crate) subtitle_proofread: Option<crate::download_proofread::Summary>,
+    #[serde(default, skip_deserializing, rename = "subtitleReview", skip_serializing_if = "Option::is_none")]
+    pub(crate) subtitle_review: Option<crate::download_proofread::ReviewSummary>,
     /// 已完成但本地文件不在了（被手动删掉/移走）。对齐 Mac 的 fileGone：
     /// 只在「盘还在、文件没了」时算失效，移动硬盘拔下来不算，免得满屏「已删除」。
     /// NAS 任务由网关判断后直接带过来；本机任务在 list_tasks 里算

@@ -53,6 +53,7 @@ mod subtitle_ai;
 mod subtitle_cpu;
 mod subtitle_jobs;
 mod review_details;
+mod download_proofread;
 mod subtitle_transcribe;
 mod shell;
 mod sources;
@@ -530,6 +531,10 @@ fn main() {
             engine::edit_local_subtitle_review,
             engine::discard_local_subtitle_review,
             engine::retry_local_subtitle_proofread,
+            engine::retry_download_subtitle_proofread,
+            engine::download_subtitle_review_details,
+            engine::retry_download_subtitle_review,
+            engine::edit_download_subtitle_review,
             engine::discard_local_subtitle_proofread,
             subtitle_jobs::prepare_local_subtitle_run,
             subtitle_jobs::cancel_local_subtitle_run,

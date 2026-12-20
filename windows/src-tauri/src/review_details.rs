@@ -173,14 +173,23 @@ fn retry_ass(text: &str, pending: &mut PendingReview, number: Option<usize>, mut
 
 #[derive(Serialize)]
 pub(crate) struct ReviewRetryResult {
-    key: Option<String>,
-    passed: usize,
-    rows: Vec<ReviewRow>,
+    pub(crate) key: Option<String>,
+    pub(crate) passed: usize,
+    pub(crate) rows: Vec<ReviewRow>,
 }
 
 pub(crate) fn retry(local:&Path, key:&str, output:&Path, preferred:&str, number:Option<usize>) -> Result<ReviewRetryResult,String> {
+    retry_guarded(local,key,output,preferred,number,&||true,false)
+}
+
+pub(crate) fn retry_guarded(local:&Path,key:&str,output:&Path,preferred:&str,number:Option<usize>,
+    active:&dyn Fn()->bool,keep_old:bool) -> Result<ReviewRetryResult,String> {
     let _guard=REVIEW_WRITE.try_lock().map_err(|_| "已有复审正在进行")?;
+    if !active() { return Err("任务已改变，复审已取消".into()); }
     let mut record=load(local,key,output)?;
+    if number.is_some_and(|n| !record.pending.cues.iter().any(|cue| cue.number==n)) {
+        return Err("这句已不在待复审列表里".into());
+    }
     if !output.extension().is_some_and(|e| e.eq_ignore_ascii_case("ass")) {
         return Err("只能复审已保存的 ASS 字幕".into());
     }
@@ -200,7 +209,8 @@ pub(crate) fn retry(local:&Path, key:&str, output:&Path, preferred:&str, number:
     let (updated,passed)=retry_ass(&initial,&mut record.pending,number,|cue| {
         crate::polish::retry_review_cue(&c,&model,title,&terms,cue,zh,en)
     });
-    finish(local,key,output,&initial,&updated,passed,record.pending)
+    if !active() { return Err("任务已改变，复审已取消".into()); }
+    finish(local,key,output,&initial,&updated,passed,record.pending,keep_old)
 }
 
 fn human_translation(language:&str, line:&Line, zh:Option<&str>, en:Option<&str>) -> Result<Line,String> {
@@ -228,7 +238,13 @@ fn human_translation(language:&str, line:&Line, zh:Option<&str>, en:Option<&str>
 }
 
 pub(crate) fn edit(local:&Path,key:&str,output:&Path,number:usize,zh:Option<&str>,en:Option<&str>) -> Result<ReviewRetryResult,String> {
+    edit_guarded(local,key,output,number,zh,en,&||true,false)
+}
+
+pub(crate) fn edit_guarded(local:&Path,key:&str,output:&Path,number:usize,zh:Option<&str>,en:Option<&str>,
+    active:&dyn Fn()->bool,keep_old:bool) -> Result<ReviewRetryResult,String> {
     let _guard=REVIEW_WRITE.try_lock().map_err(|_| "已有字幕复审或校正在进行")?;
+    if !active() { return Err("任务已改变，校正已取消".into()); }
     let mut record=load(local,key,output)?;
     crate::video_files::regular(output).map_err(|_| "找不到原字幕，未改动文件")?;
     let initial=fs::read_to_string(output).map_err(|_| "无法读取原字幕")?;
@@ -236,10 +252,11 @@ pub(crate) fn edit(local:&Path,key:&str,output:&Path,number:usize,zh:Option<&str
     let corrected=human_translation(&record.pending.language,&cue.initial,zh,en)?;
     let (updated,passed)=retry_ass(&initial,&mut record.pending,Some(number),|_| Ok(corrected.clone()));
     if passed==0 { return Err("这一句已被外部修改，未覆盖现有字幕".into()); }
-    finish(local,key,output,&initial,&updated,passed,record.pending)
+    if !active() { return Err("任务已改变，校正已取消".into()); }
+    finish(local,key,output,&initial,&updated,passed,record.pending,keep_old)
 }
 
-fn finish(local:&Path,key:&str,output:&Path,initial:&str,updated:&str,passed:usize,pending:PendingReview) -> Result<ReviewRetryResult,String> {
+fn finish(local:&Path,key:&str,output:&Path,initial:&str,updated:&str,passed:usize,pending:PendingReview,keep_old:bool) -> Result<ReviewRetryResult,String> {
     // Prepare the new details first. A failure in either save leaves the previous result usable.
     let rows=visible_rows(&pending);
     let next=if rows.is_empty(){None}else{Some(save(local,output,pending)?)};
@@ -249,7 +266,7 @@ fn finish(local:&Path,key:&str,output:&Path,initial:&str,updated:&str,passed:usi
             return Err(e);
         }
     }
-    let _=discard(local,key,output);
+    if !keep_old { let _=discard(local,key,output); }
     Ok(ReviewRetryResult{key:next,passed,rows})
 }
 
@@ -439,11 +456,11 @@ fn source_remaining(first: usize, cues: &[Line], reasons: &[Option<SourceReason>
     out
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub(crate) struct SourceRetryResult {
     passed: usize,
     changed: usize,
-    details: Vec<SourceRange>,
+    pub(crate) details: Vec<SourceRange>,
 }
 
 fn retry_source_ass(initial: &str, mode: &str, span: &SourceRange, pending: Option<&PendingSource>,
@@ -533,7 +550,14 @@ fn retry_source_ass(initial: &str, mode: &str, span: &SourceRange, pending: Opti
 pub(crate) fn retry_source(local:&Path, output:&Path, video:&Path, mode:&str, key:Option<&str>,
     review_key:Option<&str>, preferred:&str, span:SourceRange,
 ) -> Result<SourceRetryResult,String> {
+    retry_source_guarded(local,output,video,mode,key,review_key,preferred,span,&||true)
+}
+
+pub(crate) fn retry_source_guarded(local:&Path, output:&Path, video:&Path, mode:&str, key:Option<&str>,
+    review_key:Option<&str>, preferred:&str, span:SourceRange, active:&dyn Fn()->bool,
+) -> Result<SourceRetryResult,String> {
     let _guard = REVIEW_WRITE.try_lock().map_err(|_| "已有字幕校对或复审在进行")?;
+    if !active() { return Err("任务已改变，校对已取消".into()); }
     let tail = output.file_name().and_then(|name|name.to_str()).and_then(|name| {
         name.strip_prefix(video.file_stem()?.to_str()?)?.strip_prefix('.')
     });
@@ -555,6 +579,7 @@ pub(crate) fn retry_source(local:&Path, output:&Path, video:&Path, mode:&str, ke
     let (text, result)=retry_source_ass(&original,mode,&span,pending.as_ref(),&blocked,
         |lines,range| crate::polish::retry_source_range(&client,&model,lines,range),
         |cue,zh,en| crate::polish::retry_review_cue(&client,&model,"","",cue,zh,en))?;
+    if !active() { return Err("任务已改变，校对已取消".into()); }
     if text!=original { replace_ass(output,&original,&text)?; }
     Ok(result)
 }

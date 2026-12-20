@@ -1213,11 +1213,13 @@ body.dialog-window #nd-text { flex: 1; min-height: 120px; }
   text-overflow: clip;
 }
 #pane-local-subtitle .task-right .main-val:not([data-mode="spin"]) { display: block; }
-#pane-local-subtitle .task-right .subtitle-proofread-link {
+:is(#pane-local-subtitle, #task-list) .task-right .subtitle-proofread-link,
+#files-list .subtitle-proofread-link {
   padding: 0; border: 0; background: none; cursor: pointer;
 }
-#pane-local-subtitle .task-right .subtitle-proofread-link:hover,
-#pane-local-subtitle .task-right .subtitle-proofread-link:focus-visible { color: var(--text); text-decoration: underline; }
+:is(#pane-local-subtitle, #task-list) .task-right .subtitle-proofread-link:is(:hover, :focus-visible),
+#files-list .subtitle-proofread-link:is(:hover, :focus-visible) { color: var(--text); text-decoration: underline; }
+#files-list .subtitle-proofread-link { color: var(--sub); font-size: inherit; white-space: nowrap; }
 .subtitle-proofread-details p { margin: 0 0 8px; }
 .subtitle-proofread-details ul { margin: 0; padding-left: 1.25em; }
 .subtitle-proofread-details li { padding-block: 5px; }

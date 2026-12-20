@@ -565,6 +565,7 @@ async fn collect_matching_tasks(state: &AppState, key: Option<&str>) -> Result<V
                 if is_video && !t.missing && standalone_kernel_video(t, &dir, &path) {
                     t.subtitle_generate_local = true;
                     t.subtitle_export_local = cached_caption_for_export(&path);
+                    crate::download_proofread::hydrate(&state.local,t,&path);
                 }
                 // 内核下的文件没有元数据，下完补一次来源链接（只补一次，见 tag_source）
                 if !t.missing {
@@ -603,6 +604,7 @@ async fn collect_matching_tasks(state: &AppState, key: Option<&str>) -> Result<V
             if !task.missing && completed_site_subtitle_video(&j, path) {
                 task.subtitle_generate_local = true;
                 task.subtitle_export_local = cached_caption_for_export(path);
+                crate::download_proofread::hydrate(&state.local,&mut task,path);
             }
             // 对不上就把真名写回去：下次直接命中，也顺带修好「打开文件夹」
             if real.as_deref().map_or(false, |r| r != recorded) {
@@ -917,6 +919,7 @@ pub async fn delete_task(
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
     KernelSubtitleWork::cancel(&id);
+    crate::download_proofread::forget(&state.local,&id);
     let result = recycle_kernel_files(&state, files).await;
     if result.is_err() {
         crate::trash::mark_files_kept(&state.base, &id);
@@ -2489,6 +2492,7 @@ fn reconcile_direct_subtitle_plans(app: &tauri::AppHandle, state: &AppState, tas
         if file.sync_all().is_err() { continue; }
         let app = app.clone();
         let result_path = folder.join(format!("{ticket}.result"));
+        let id=task.id.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let state = app.state::<AppState>();
             let active = || work.active() && original.is_some() && original == identity(&video);
@@ -2506,6 +2510,7 @@ fn reconcile_direct_subtitle_plans(app: &tauri::AppHandle, state: &AppState, tas
             };
             let label = match result {
                 Ok(result) => {
+                    if active() { crate::download_proofread::save(&state.local,&id,&video,plan.action,&result); }
                     let mut label=plan.action.generated_label().to_string();
                     if result.proofread_skipped>0 {label.push_str(&format!("，{} 条未完成校对，已保留原文",result.proofread_skipped));}
                     if result.review_skipped>0 {label.push_str(&format!("，{} 条未完成复审，已保留初译",result.review_skipped));}
@@ -2578,6 +2583,7 @@ pub async fn polish_task(
             }
             // The export command must be able to claim this same download ID.
             let export = work.active() && downloaded_subtitle_video(&path);
+            if export { crate::download_proofread::save(&local,&id,&path,action,&result); }
             drop(work);
             if export {
                 if let Some(window) = request.export_window {
@@ -2602,12 +2608,14 @@ pub async fn polish_task(
         let local = state.local.clone();
         let preferred = state.settings.lock().unwrap().polish_model.clone();
         let action = action.ok_or("请选择字幕语言")?;
+        let record_id = id.clone();
         let report = move |message: &str| {
             use tauri::Emitter;
             let _ = window.emit("subtitle-processing-progress", serde_json::json!({"id": id, "message": message}));
         };
         return tauri::async_runtime::spawn_blocking(move || {
             let result = generate_video_subtitle(&path, &bin, &local, &preferred, action, look.as_ref(), false, &report)?;
+            crate::download_proofread::forget(&local,&record_id);
             if action == SubtitleAction::ChineseEnglish {
                 crate::videos::embed_sub(&path, &bin);
             }
@@ -2954,15 +2962,15 @@ fn apply_local_subtitle_style(path: PathBuf, look: &SubLook) -> Result<PathBuf, 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalSubtitleGeneration {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     pub(crate) review_skipped: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
-    review_key: Option<String>,
+    pub(crate) review_key: Option<String>,
     pub(crate) proofread_skipped: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    proofread_details: Vec<crate::polish::ProofreadSkipRange>,
+    pub(crate) proofread_details: Vec<crate::polish::ProofreadSkipRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    proofread_key: Option<String>,
+    pub(crate) proofread_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_language: Option<String>,
 }
@@ -3030,6 +3038,65 @@ pub(crate) async fn retry_local_subtitle_proofread(output: String, video: String
     tauri::async_runtime::spawn_blocking(move || crate::review_details::retry_source(
         &local,Path::new(&output),Path::new(&video),mode,key.as_deref(),review_key.as_deref(),&preferred,range))
         .await.map_err(|_| "原文校对重试未完成".to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn retry_download_subtitle_proofread(id: String, range: crate::polish::ProofreadSkipRange, state: State<'_, AppState>)
+    -> Result<crate::review_details::SourceRetryResult, String>
+{
+    with_download_review_task(id,state,true, move |local,id,video,preferred,active| {
+        crate::download_proofread::retry(local,id,video,preferred,range,active)
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn download_subtitle_review_details(id:String,state:State<'_,AppState>)
+    -> Result<Vec<crate::review_details::ReviewRow>,String> {
+    with_download_review_task(id,state,false,|local,id,video,_,active|
+        crate::download_proofread::review_rows(local,id,video,active)).await
+}
+
+#[tauri::command]
+pub(crate) async fn retry_download_subtitle_review(id:String,number:Option<usize>,state:State<'_,AppState>)
+    -> Result<crate::download_proofread::ReviewChange,String> {
+    with_download_review_task(id,state,true,move |local,id,video,preferred,active|
+        crate::download_proofread::change_review(local,id,video,preferred,crate::download_proofread::ReviewAction::Retry(number),active)).await
+}
+
+#[tauri::command]
+pub(crate) async fn edit_download_subtitle_review(id:String,number:usize,zh:Option<String>,en:Option<String>,state:State<'_,AppState>)
+    -> Result<crate::download_proofread::ReviewChange,String> {
+    with_download_review_task(id,state,true,move |local,id,video,preferred,active| {
+        let action=crate::download_proofread::ReviewAction::Edit{number,zh,en};
+        crate::download_proofread::change_review(local,id,video,preferred,action,active)
+    }).await
+}
+
+async fn with_download_review_task<T:Send+'static>(id:String,state:State<'_,AppState>,mutating:bool,
+    operation:impl FnOnce(&Path,&str,&Path,&str,&dyn Fn()->bool)->Result<T,String>+Send+'static,
+)->Result<T,String> {
+    let local = state.local.clone();
+    let preferred = state.settings.lock().unwrap().polish_model.clone();
+    if let Some(vid) = id.strip_prefix("v:").map(str::to_owned) {
+        let videos = state.videos.clone();
+        return tauri::async_runtime::spawn_blocking(move || {
+            let _turn = if mutating { Some(crate::polish::SUBTITLE_WORKER.try_lock().map_err(|_| "已有字幕任务在进行")?) } else { None };
+            let job = videos.find(&vid).ok_or("找不到已完成的下载任务")?;
+            let path = PathBuf::from(&job.file_path);
+            let video = resolve_existing(&path).unwrap_or(path);
+            let active = || videos.find(&vid).is_some_and(|current| current.file_path == job.file_path
+                && current.polish == job.polish && !current.processing_subtitles()
+                && !current.stage.starts_with("导出视频") && completed_site_subtitle_video(&current,&video));
+            if !active() { return Err("任务不可用或正在处理字幕".into()); }
+            operation(&local,&id,&video,&preferred,&active)
+        }).await.map_err(|_| "未能完成字幕复审".to_owned())?;
+    }
+    let work = if mutating { Some(KernelSubtitleWork::begin(&id)?) } else { None };
+    let video = completed_kernel_subtitle_video(&id,&state).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let active=|| work.as_ref().map_or(true,KernelSubtitleWork::active) && downloaded_subtitle_video(&video);
+        operation(&local,&id,&video,&preferred,&active)
+    }).await.map_err(|_| "未能完成字幕复审".to_owned())?
 }
 
 #[tauri::command]
@@ -4721,6 +4788,8 @@ fn video_to_task(j: &crate::videos::VideoJob) -> crate::api::Task {
         stage: (matches!(status, "running" | "done") && !j.stage.is_empty() && j.stage != "preparing")
             .then(|| j.stage.clone()),
         collided: j.collided,
+        subtitle_proofread: None,
+        subtitle_review: None,
     }
 }
 
