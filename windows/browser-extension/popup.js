@@ -128,6 +128,7 @@ function showFeishuDownloads(tab, page) {
 }
 
 function showDetectedMedia(tab, capture, hint) {
+  globalThis.ShDiagnostics?.popupMark("media_panel");
   document.body.classList.add("media-mode");
   document.getElementById("more").hidden = false;
   document.getElementById("scan").hidden = true;
@@ -160,6 +161,11 @@ function showDetectedMedia(tab, capture, hint) {
   let waveformAbort;
   let waveformHoverTimer;
   let waveformJob;
+  let waveformStartTimer;
+  let mediaWorkReady = false;
+  let statusTimer;
+  let statusRevision = 0;
+  let pendingStatus;
   let previewReady = false;
   let scrubbing = false;
   let durationPending = false;
@@ -170,8 +176,7 @@ function showDetectedMedia(tab, capture, hint) {
       if (row && entry.isIntersecting) visibleAudio.add(row);
       else if (row) visibleAudio.delete(row);
     }
-    loadNextDuration();
-    loadNextWaveform();
+    if (mediaWorkReady) loadNextDuration();
   }, { root: results });
 
   function updateSelection() {
@@ -266,7 +271,7 @@ function showDetectedMedia(tab, capture, hint) {
   }
 
   async function loadNextDuration() {
-    if (durationPending || previewRow) return;
+    if (!mediaWorkReady || durationPending || previewRow) return;
     const row = [...visibleAudio].find(row => !row.duration && !row.durationChecked);
     if (!row) return;
     row.durationChecked = durationPending = true;
@@ -307,10 +312,12 @@ function showDetectedMedia(tab, capture, hint) {
   }
 
   function loadNextWaveform() {
-    if (waveformAbort || !waveformRow) return;
-    const row = waveformRow.peaks === undefined ? waveformRow :
-      !previewRow && [...visibleAudio].find(item => item.peaks === undefined);
-    if (row) loadPeaks(row);
+    clearTimeout(waveformStartTimer);
+    if (!mediaWorkReady || waveformAbort || !waveformRow || waveformRow.peaks !== undefined) return;
+    // 只读取当前展示的波形，不在每次打开弹窗时后台解码其余音频。
+    waveformStartTimer = setTimeout(() => {
+      if (mediaWorkReady && !waveformAbort && waveformRow && waveformRow.peaks === undefined) loadPeaks(waveformRow);
+    }, 160);
   }
 
   function loadPeaks(row) {
@@ -408,7 +415,7 @@ function showDetectedMedia(tab, capture, hint) {
     selectWaveform(row);
     drawPeaks(row);
 
-    await loadPeaks(row);
+    // 试听与完整波形独立：不等待下载、解码或来源页回退。
     if (previewRow !== row || request !== previewRequest) return;
     if (!previewPort) {
       previewPort = chrome.runtime.connect({ name: "captured-audio" });
@@ -421,6 +428,7 @@ function showDetectedMedia(tab, capture, hint) {
     previewReady = true;
     previewStartedAt = Date.now();
     previewPort.postMessage({ command: "play", url: row.url, tab: tab.id, request });
+    loadNextWaveform();
   }
 
   function createRow(item) {
@@ -475,6 +483,7 @@ function showDetectedMedia(tab, capture, hint) {
   }
 
   function render(status) {
+    const renderStarted = performance.now();
     active = !!status?.active;
     capture.textContent = active ? "停止侦测" : "侦测本页音视频";
     capture.className = active ? "scan" : "main";
@@ -522,6 +531,7 @@ function showDetectedMedia(tab, capture, hint) {
         hint.textContent = "";
       }
     }
+    globalThis.ShDiagnostics?.popupRender(rows.length, performance.now() - renderStarted, active);
   }
 
   selectAll.onchange = () => {
@@ -570,13 +580,40 @@ function showDetectedMedia(tab, capture, hint) {
     }
   };
   render(null);
+  // 先让浏览器完成弹窗首帧，后续才开始元数据和波形请求。
+  requestAnimationFrame(() => {
+    setTimeout(() => {
+      mediaWorkReady = true;
+      loadNextDuration();
+      loadNextWaveform();
+    }, 180);
+  });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "session" && changes.shandianActiveCapture) {
       const state = changes.shandianActiveCapture.newValue;
-      render(state?.tabId === tab.id ? { active: true, items: state.items } : null);
+      statusRevision++;
+      pendingStatus = state?.tabId === tab.id ? { active: true, items: state.items } : null;
+      // 播放器可连续发出很多网络响应；同一批更新只重绘一次列表。
+      if (statusTimer == null) statusTimer = setTimeout(() => {
+        statusTimer = null;
+        render(pendingStatus);
+      }, 50);
     }
   });
-  send("captureStatus").then(render).catch(() => {});
+  const initialRevision = statusRevision;
+  const statusStarted = performance.now();
+  send("captureStatus").then(status => {
+    globalThis.ShDiagnostics?.popupMark("capture_status", { durationMs: performance.now() - statusStarted, count: status?.items?.length || 0, active: !!status?.active });
+    if (initialRevision === statusRevision) render(status);
+  }).catch(() => globalThis.ShDiagnostics?.popupMark("capture_status_error", { durationMs: performance.now() - statusStarted }));
+  window.addEventListener("pagehide", () => {
+    mediaWorkReady = false;
+    clearTimeout(statusTimer);
+    clearTimeout(waveformStartTimer);
+    clearTimeout(waveformHoverTimer);
+    waveformAbort?.abort();
+    durationObserver.disconnect();
+  }, { once: true });
 }
 
 async function main() {
@@ -897,4 +934,4 @@ document.addEventListener?.("keydown", (event) => {
   selectAll.dispatchEvent(new Event("change", { bubbles: true }));
 });
 
-main();
+main().then(() => globalThis.ShDiagnostics?.popupMark("main_ready")).catch(() => globalThis.ShDiagnostics?.popupMark("main_error"));

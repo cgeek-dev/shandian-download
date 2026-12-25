@@ -1,3 +1,5 @@
+importScripts("diagnostics.js");
+ShDiagnostics.startWorker();
 importScripts("network-capture.js", "site-download.js", "audio-preview.js", "qingque.js", "huggingface.js", "source-labels.js");
 
 // 闪电全能下载浏览器扩展：把浏览器里的下载交给本机的闪电全能下载（127.0.0.1:6800）。
@@ -1280,6 +1282,10 @@ async function sendGrabbed(links, tabId) {
 }
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId === "shandian-export-diagnostics") {
+    await ShDiagnostics.exportLog().catch(() => {});
+    return;
+  }
   if (info.menuItemId === "shandian-page") {
     await downloadVideoInTab(tab);
     return;
@@ -1647,6 +1653,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
 
 chrome.runtime.onInstalled.addListener(async () => {
   await chrome.contextMenus.removeAll();   // 更新扩展时旧菜单还在，先清掉再建
+  chrome.contextMenus.create({ id: "shandian-export-diagnostics", title: "导出诊断日志", contexts: ["action"] });
   chrome.contextMenus.create({ id: "shandian", title: "用闪电全能下载", contexts: ["link", "video", "audio"] });
   chrome.contextMenus.create({ id: "shandian-grab", title: "抓取磁力、种子和电驴", contexts: ["page", "frame", "selection"] });
   // 抖音、小红书页面上任何地方右键都有，不用找视频元素

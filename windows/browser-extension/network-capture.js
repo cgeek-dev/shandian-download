@@ -4,6 +4,10 @@ const captureTTL = 5 * 60 * 1000;
 let captureState = null;
 let captureListenerAttached = false;
 let captureWrites = Promise.resolve();
+let pendingCaptureSnapshot = null;
+let captureWriteRunning = false;
+const captureBadges = new Map();
+const pendingCaptureBadges = new Map();
 // 单条试听与批量侦测共用同一个真实响应监听。单条状态不写进批量列表。
 const singleAigeiCapture = new Map();
 const AIGEI_SINGLE_WAIT = 2200;
@@ -297,7 +301,24 @@ async function setAigeiObservers(tabId, token) {
 
 function storeCapture(state) {
   const snapshot = { ...state, items: state.items.map(item => ({ ...item })) };
-  captureWrites = captureWrites.then(() => chrome.storage.session.set({ [captureKey]: snapshot })).catch(() => {});
+  pendingCaptureSnapshot = snapshot;
+  if (captureWriteRunning) { globalThis.ShDiagnostics?.captureMerged(); return; }
+  captureWriteRunning = true;
+  // 保留最新完整快照；写入在途期间的结果合并，避免大量旧快照排队。
+  captureWrites = Promise.resolve().then(async () => {
+    try {
+      while (pendingCaptureSnapshot) {
+        const next = pendingCaptureSnapshot;
+        pendingCaptureSnapshot = null;
+        const started = Date.now();
+        let failed = false;
+        try { await chrome.storage.session.set({ [captureKey]: next }); } catch (_) { failed = true; }
+        globalThis.ShDiagnostics?.captureWrite(next.items.length, Date.now() - started, failed);
+      }
+    } finally {
+      captureWriteRunning = false;
+    }
+  });
 }
 
 function updateCaptureBadge(state, clear = false) {
@@ -305,9 +326,34 @@ function updateCaptureBadge(state, clear = false) {
   const count = state.items.filter(item => !item.stream).length;
   const visible = !clear && count > 0;
   const tabId = state.tabId;
-  chrome.action.setBadgeBackgroundColor?.({ tabId, color: visible ? "#F2C15B" : "#8E8E93" })?.catch(() => {});
-  chrome.action.setBadgeTextColor?.({ tabId, color: visible ? "#2A1C00" : "#FFFFFF" })?.catch(() => {});
-  chrome.action.setBadgeText({ tabId, text: visible ? String(count) : null }).catch(() => {});
+  const text = visible ? String(count) : null;
+  const previous = captureBadges.get(tabId);
+  const pending = pendingCaptureBadges.get(tabId);
+  if (visible && previous?.visible) {
+    // 原生工具栏徽标也是浏览器 UI 更新，连续命中时只更新最新数量。
+    if (pending) { pending.text = text; return; }
+    if (previous.text === text) return;
+    const next = { text, timer: null };
+    next.timer = setTimeout(() => {
+      pendingCaptureBadges.delete(tabId);
+      if (!captureBadges.get(tabId)?.visible) return;
+      chrome.action.setBadgeText({ tabId, text: next.text }).catch(() => {});
+      captureBadges.set(tabId, { visible: true, text: next.text });
+    }, 80);
+    pendingCaptureBadges.set(tabId, next);
+    return;
+  }
+  if (pending) {
+    clearTimeout(pending.timer);
+    pendingCaptureBadges.delete(tabId);
+  }
+  if (previous?.visible !== visible) {
+    chrome.action.setBadgeBackgroundColor?.({ tabId, color: visible ? "#F2C15B" : "#8E8E93" })?.catch(() => {});
+    chrome.action.setBadgeTextColor?.({ tabId, color: visible ? "#2A1C00" : "#FFFFFF" })?.catch(() => {});
+  }
+  if (!previous || previous.text !== text) chrome.action.setBadgeText({ tabId, text }).catch(() => {});
+  if (clear) captureBadges.delete(tabId);
+  else captureBadges.set(tabId, { visible, text });
 }
 
 function recordCapturedMedia(state, item) {
@@ -411,6 +457,7 @@ async function startNetworkCapture(tabId, pageURL, title) {
   if (!captureListenerAttached) { await stopNetworkCapture(); return false; }
   await chrome.alarms.create('shandian-capture-expire', { when: captureState.expires });
   if (aigei) await setAigeiObservers(tabId, playerToken);
+  globalThis.ShDiagnostics?.recordWorker('capture_start', { active: true, count: 0 });
   return true;
 }
 async function stopNetworkCapture() {
@@ -419,6 +466,8 @@ async function stopNetworkCapture() {
   if (!singleAigeiCapture.size) detachCaptureListener();
   updateCaptureBadge(state, true);
   await captureWrites;
+  globalThis.ShDiagnostics?.sampleCapture(true);
+  if (state) globalThis.ShDiagnostics?.recordWorker('capture_stop', { active: false, count: state.items.length });
   // 此权限只服务临时侦测，结束后主动撤销，下次需重新授权。
   await Promise.allSettled([
     chrome.storage.session.remove(captureKey),
@@ -453,7 +502,9 @@ const restoreCapture = chrome.storage.session.get(captureKey).then(async data =>
   }
   if (Date.now() >= state.expires || !(await chrome.permissions.contains({ permissions: ['webRequest'] }))) { await stopNetworkCapture(); return; }
   captureState = state; attachCaptureListener(); updateCaptureBadge(state);
+  globalThis.ShDiagnostics?.recordWorker('capture_restore', { active: true, count: state.items.length });
 }).catch(async () => {
+  globalThis.ShDiagnostics?.recordWorker('capture_error');
   captureState = null;
   detachCaptureListener();
   try { await releaseUnusedNetworkPermission(); } catch (_) {}

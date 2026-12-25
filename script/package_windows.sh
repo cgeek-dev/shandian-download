@@ -2,13 +2,13 @@
 # 打 Windows 绿色包：编 release + 拼三个文件 + zip。
 #
 # 用法：./script/package_windows.sh [版本号]
-#   产物：$OUT/shandian-windows-<版本>-x64.zip（默认 C:/ShandianBuild/out）
+#   产物：$OUT/shandian-windows-<版本>-x64.zip（默认 C:/build/shandian/out）
 #
 # 注意 target 目录必须放 %TEMP%：C 盘工作目录里 rustc 删中间 .o 会随机「拒绝访问」，
 # 详见 windows/README.md「构建」。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-B="${BUILD_DIR:-C:/ShandianBuild}"
+B="${BUILD_DIR:-C:/build/shandian}"
 OUT="${OUT:-$B/out}"
 VER=$(python -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["version"])' "$ROOT/windows/src-tauri/tauri.conf.json")
 [[ "${1:-$VER}" == "$VER" ]] || { echo "打包版本应与 Windows 应用版本 $VER 一致。" >&2; exit 1; }
